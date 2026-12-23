@@ -1,4 +1,23 @@
-//! The playback state of an audio timeline, and the state machine that changes it.
+//! The playback state of an audio timeline as plain values, and the sans-IO state machine that
+//! changes it on exact frames.
+//!
+//! - [`Transport`] is a snapshot: the tempo map, meter map, rate, [`Playback`], loop and
+//!   [`Jumps`] count. It reads the [`Position`] at any frame, the next frame of a beat or a
+//!   grid line, and the jumps of a span, without allocating.
+//! - [`Machine`] queues [`Command`]s, each timed by an [`At`], and makes the next snapshot
+//!   when the caller reaches the frame of one. It has no thread, clock or I/O.
+//!
+//! Frames are the engine's: [`Frame`](tutti_units::Frame) counts what has been rendered, at the
+//! snapshot's rate. Beats become frames through [`tutti_tempo`]'s map, and bars are
+//! [`tutti_music`]'s. The three crates whose types these signatures name are re-exported.
+//!
+//! # Features
+//!
+//! Off by default (`default = []`). The crate is `no_std` with `alloc` and has no `unsafe`
+//! code.
+//!
+//! - `serde`: `Serialize`/`Deserialize` on [`At`] and [`LoopRegion`], each read back through
+//!   its own check.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
@@ -11,8 +30,16 @@ mod loop_region;
 mod machine;
 mod transport;
 
+pub use tutti_music;
+pub use tutti_tempo;
+pub use tutti_units;
+
 pub use at::At;
 pub use command::{Command, CommandError, StopMode};
 pub use loop_region::{InvalidLoop, LoopRegion, LoopTooShort};
 pub use machine::Machine;
 pub use transport::{Jumped, Jumps, NotFinite, PlayState, Playback, Position, Transport};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

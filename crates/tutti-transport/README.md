@@ -1,8 +1,91 @@
 # tutti-transport
 
-The playback state of an audio timeline, and the state machine that changes it.
+The playback state of an audio timeline as plain values, and the state machine that changes
+it on exact frames.
+
+A sequencer, a looper and a meter display all ask the same question of a different frame:
+where is the song? [`Transport`] is a snapshot that answers it (beat, tempo, bar, whether it
+plays, and how often the position has jumped) for any frame, without allocating. [`Machine`]
+takes commands that say when they take effect ([`At`]: a frame, a beat, the next bar, the
+next block) and makes the next snapshot when the caller reaches that frame. It has no thread,
+clock or I/O.
+
+## Example
+
+A 4/4 transport at 120 BPM and 48 kHz, where a beat is 24 000 frames. Start it on the next
+bar, then read it.
+
+```rust
+use tutti_music::MeterMap;
+use tutti_tempo::TempoMap;
+use tutti_transport::{At, Command, Machine, PlayState, Transport};
+use tutti_units::{Beat, BeatDuration, Bpm, Frame, SampleRate, Samples};
+
+let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+let max_block = Samples::new(512);
+let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, max_block);
+let mut machine = Machine::new(transport);
+
+// The first frame not yet rendered.
+let now = Frame::new(1_000);
+let bar = BeatDuration::new(4.0);
+machine.command(Command::Play { at: At::NextGrid(bar) }, now)?;
+
+// Cut the block at the deadline and advance there.
+let start = machine.deadline().unwrap();
+assert_eq!(start, Frame::new(96_000));
+let playing = machine.advance(start).unwrap();
+
+let position = playing.position_at(Frame::new(120_000));
+assert_eq!(position.state, PlayState::Playing);
+assert_eq!(position.beat, Beat::new(1.0));
+assert_eq!(position.bar.beat_in_bar.get(), 2);
+
+// The next sixteenth note.
+let sixteenth = BeatDuration::new(0.25);
+assert_eq!(
+    playing.next_grid_frame(sixteenth, Frame::new(120_001)),
+    Some(Frame::new(126_000)),
+);
+# Ok::<(), tutti_transport::CommandError>(())
+```
+
+## Rules
+
+- A time already past is not dropped: it takes effect at once and is counted.
+- The position is continuous except at a seek or a loop wrap, and [`Jumps`] counts both.
+- A loop may not be shorter than the largest block, so a block has at most one wrap. A lap
+  keeps its fraction of a frame, so laps do not drift.
+- A stopped transport counts its grid on the engine's clock from frame 0, which is what
+  "start on the next bar" means before anything plays.
+
+## Later
+
+Not in this crate yet:
+
+- record and punch (a playback can be marked as recording; no command does it);
+- loop recording;
+- count-in;
+- a command that changes the meter map or the sample rate;
+- external sync (MIDI clock, timecode, Link);
+- varispeed and scrub.
+
+## `no_std`
+
+The crate is `no_std` with `alloc` and has no `unsafe` code. The `serde` feature, off by
+default, reads and writes [`At`] and [`LoopRegion`], each through its own check.
 
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.
+
+[`Transport`]: https://docs.rs/tutti-transport/latest/tutti_transport/struct.Transport.html
+[`Machine`]: https://docs.rs/tutti-transport/latest/tutti_transport/struct.Machine.html
+[`At`]: https://docs.rs/tutti-transport/latest/tutti_transport/enum.At.html
+[`Jumps`]: https://docs.rs/tutti-transport/latest/tutti_transport/struct.Jumps.html
+[`LoopRegion`]: https://docs.rs/tutti-transport/latest/tutti_transport/struct.LoopRegion.html
