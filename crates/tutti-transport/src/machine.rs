@@ -1,0 +1,340 @@
+use crate::at::At;
+use crate::command::{Command, CommandError, StopMode};
+use crate::loop_region::LoopTooShort;
+use crate::transport::{Playback, Transport};
+use arrayvec::ArrayVec;
+use tutti_units::{Beat, Frame};
+
+const CAPACITY: usize = 32;
+
+/// A command not yet applied.
+#[derive(Clone, Debug)]
+struct Pending {
+    command: Command,
+    /// The first frame it can take effect on, from which its time is resolved.
+    from: Frame,
+}
+
+/// When a pending command is due under the snapshot in force.
+#[derive(Clone, Copy)]
+struct Due {
+    frame: Frame,
+    /// The time it names passed before it could be resolved to a frame.
+    passed: bool,
+}
+
+/// The sans-IO state machine that turns [`Command`]s into [`Transport`] snapshots.
+///
+/// It has no thread, clock or I/O: the caller says which frame it is. Call
+/// [`command`](Self::command) to queue a change, [`deadline`](Self::deadline) for the frame of
+/// the next one, and [`advance`](Self::advance) on reaching it; publish the snapshot `advance`
+/// returns.
+///
+/// `now` is the first frame not yet rendered. It must not go backwards; an earlier one is read
+/// as the frame of the last change.
+///
+/// # When a command takes effect
+///
+/// A command takes effect on the `now` of the [`advance`](Self::advance) that applies it, so
+/// that advance has to be called with the [`deadline`](Self::deadline) itself, as by cutting a
+/// block there. One applied after its frame still applies, on `now`, and is counted
+/// ([`late_commands`](Self::late_commands)). [`At::NextBlock`] is never late.
+///
+/// A time is resolved against the snapshot in force, and again after each change: a tempo
+/// change moves the frame of a pending beat or grid line. A beat that the transport has not
+/// reached waits, also while stopped or while a loop keeps playback from it; one already
+/// behind is late. Commands due on the same frame apply in the order given.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_music::MeterMap;
+/// use tutti_tempo::TempoMap;
+/// use tutti_transport::{At, Command, Machine, Transport};
+/// use tutti_units::{Beat, BeatDuration, Bpm, Frame, SampleRate, Samples};
+///
+/// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+/// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+/// let mut machine = Machine::new(transport);
+///
+/// let bar = BeatDuration::new(4.0);
+/// machine.command(Command::Play { at: At::NextGrid(bar) }, Frame::new(1_000))?;
+/// assert_eq!(machine.deadline(), Some(Frame::new(96_000)));
+/// let playing = machine.advance(Frame::new(96_000)).unwrap();
+/// assert_eq!(playing.position_at(Frame::new(120_000)).beat, Beat::new(1.0));
+/// # Ok::<(), tutti_transport::CommandError>(())
+/// ```
+#[derive(Clone, Debug)]
+pub struct Machine {
+    transport: Transport,
+    pending: ArrayVec<Pending, CAPACITY>,
+    /// The frame of the last change.
+    clock: Frame,
+    play_start: Beat,
+    late: u64,
+}
+
+impl Machine {
+    /// The most commands pending at once.
+    pub const CAPACITY: usize = CAPACITY;
+
+    /// Creates a machine at `transport`, with nothing pending.
+    #[must_use]
+    pub fn new(transport: Transport) -> Self {
+        let (clock, play_start) = match transport.playback() {
+            Playback::Stopped { beat } => (Frame::ZERO, beat),
+            Playback::Playing { since, from, .. } => (since, from),
+        };
+        Self {
+            transport,
+            pending: ArrayVec::new(),
+            clock,
+            play_start,
+            late: 0,
+        }
+    }
+
+    /// Returns the snapshot in force.
+    #[must_use]
+    pub fn transport(&self) -> &Transport {
+        &self.transport
+    }
+
+    /// Returns how many commands are pending.
+    #[must_use]
+    pub fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Returns how many commands have been applied after the time they named, since the
+    /// machine was made.
+    #[must_use]
+    pub fn late_commands(&self) -> u64 {
+        self.late
+    }
+
+    /// Queues `command`, given at `now`. Nothing changes until [`advance`](Self::advance).
+    ///
+    /// A loop is checked against the tempo map in force and every pending one, and a tempo map
+    /// against the loop in force and every pending one, so that a queued command cannot fail
+    /// when it is applied. That refuses some pairs the queue's order would never put together.
+    ///
+    /// # Errors
+    ///
+    /// A [`CommandError`], which gives the command back: the queue is full, a figure is not
+    /// one, a play is timed at a beat, or a loop would be shorter than the largest block.
+    pub fn command(&mut self, command: Command, now: Frame) -> Result<(), CommandError> {
+        let at = command.at();
+        let seek_is_valid = !matches!(&command, Command::Seek { to, .. } if !to.get().is_finite());
+        if !at.is_valid() || !seek_is_valid {
+            return Err(CommandError::Invalid(command));
+        }
+        if matches!(
+            command,
+            Command::Play {
+                at: At::Beat(_),
+                ..
+            }
+        ) {
+            return Err(CommandError::PlayAtBeat(command));
+        }
+        if let Err(reason) = self.check_loops(&command) {
+            return Err(CommandError::LoopTooShort { command, reason });
+        }
+        let from = now.max(self.clock);
+        self.pending
+            .try_push(Pending { command, from })
+            .map_err(|full| CommandError::Full(full.element().command))
+    }
+
+    /// Returns the frame of the next pending command, or `None` when nothing is pending that
+    /// has a frame: a beat waits while the transport does not reach it.
+    ///
+    /// A command already due gives the first frame it can take effect on.
+    #[must_use]
+    pub fn deadline(&self) -> Option<Frame> {
+        self.pending
+            .iter()
+            .filter_map(|p| Some(self.due(p)?.frame.max(p.from)))
+            .min()
+    }
+
+    /// Applies every command due at or before `now`, on `now`, and returns the new snapshot if
+    /// one of them changed it.
+    ///
+    /// A change can make another command due on `now`, such as a beat the change moves the
+    /// position to; it applies in the same call, so [`deadline`](Self::deadline) is past `now`
+    /// or `None` afterwards.
+    pub fn advance(&mut self, now: Frame) -> Option<&Transport> {
+        let now = now.max(self.clock);
+        let mut changed = false;
+        // Each pass that goes on has applied a command, so there are at most CAPACITY.
+        for _ in 0..CAPACITY {
+            if !self.apply_due(now) {
+                break;
+            }
+            changed = true;
+            self.clock = now;
+            for pending in &mut self.pending {
+                pending.from = pending.from.max(now);
+            }
+        }
+        changed.then_some(&self.transport)
+    }
+
+    /// Applies the commands due under the snapshot in force, and says whether it changed.
+    fn apply_due(&mut self, now: Frame) -> bool {
+        // All that is due is found before any is applied: one does not move another that was
+        // due with it.
+        let mut due: ArrayVec<(Frame, usize, bool), CAPACITY> = self
+            .pending
+            .iter()
+            .enumerate()
+            .filter_map(|(index, p)| {
+                let due = self.due(p)?;
+                // The next block is the one `now` begins, whenever that is.
+                let frame = match p.command.at() {
+                    At::NextBlock => now,
+                    _ => due.frame,
+                };
+                (due.frame <= now).then_some((frame, index, due.passed))
+            })
+            .collect();
+        if due.is_empty() {
+            return false;
+        }
+        due.sort_unstable();
+
+        let mut queue: ArrayVec<Option<Pending>, CAPACITY> =
+            self.pending.drain(..).map(Some).collect();
+        let mut changed = false;
+        for (frame, index, passed) in due {
+            if let Some(pending) = queue[index].take() {
+                self.late += u64::from(passed || frame < now);
+                changed |= self.apply(pending.command, now);
+            }
+        }
+        self.pending.extend(queue.into_iter().flatten());
+        changed
+    }
+
+    fn due(&self, pending: &Pending) -> Option<Due> {
+        let from = pending.from;
+        let on = |frame| Due {
+            frame,
+            passed: false,
+        };
+        match pending.command.at() {
+            At::Frame(frame) => Some(on(frame)),
+            At::NextBlock => Some(on(from)),
+            At::NextGrid(grid) => self.transport.next_grid_frame(grid, from).map(on),
+            At::Beat(beat) => {
+                if matches!(self.transport.playback(), Playback::Stopped { .. }) {
+                    return None;
+                }
+                match self.transport.next_frame_at(beat, from) {
+                    Some(frame) => Some(on(frame)),
+                    None => (beat < self.transport.position_at(from).beat).then_some(Due {
+                        frame: from,
+                        passed: true,
+                    }),
+                }
+            }
+        }
+    }
+
+    /// Whether every loop and tempo map that could be in force together with `command`'s would
+    /// leave the loop long enough.
+    fn check_loops(&self, command: &Command) -> Result<(), LoopTooShort> {
+        let queued = self.pending.iter().map(|p| &p.command);
+        match command {
+            Command::Loop {
+                region: Some(region),
+                ..
+            } => {
+                let maps = queued.filter_map(|c| match c {
+                    Command::Tempo { map, .. } => Some(map),
+                    _ => None,
+                });
+                [self.transport.tempo_map()]
+                    .into_iter()
+                    .chain(maps)
+                    .try_for_each(|map| self.transport.check_loop(map, *region))
+            }
+            Command::Tempo { map, .. } => {
+                let regions = queued.filter_map(|c| match c {
+                    Command::Loop { region, .. } => *region,
+                    _ => None,
+                });
+                self.transport
+                    .loop_region()
+                    .into_iter()
+                    .chain(regions)
+                    .try_for_each(|region| self.transport.check_loop(map, region))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Applies `command` on frame `now`, and says whether the snapshot changed.
+    fn apply(&mut self, command: Command, now: Frame) -> bool {
+        let beat = self.transport.position_at(now).beat;
+        let playing = match self.transport.playback() {
+            Playback::Stopped { .. } => None,
+            Playback::Playing { recording, .. } => Some(recording),
+        };
+        let stopped = |beat| Playback::Stopped { beat };
+        let from_here = |from, recording| Playback::Playing {
+            since: now,
+            from,
+            recording,
+        };
+        // Playing on from here keeps the beat under a new anchor.
+        let carried = match playing {
+            Some(recording) => from_here(beat, recording),
+            None => stopped(beat),
+        };
+        match command {
+            Command::Play { .. } => {
+                if playing.is_some() {
+                    return false;
+                }
+                self.play_start = beat;
+                self.transport.change(now, from_here(beat, false), false);
+            }
+            Command::Stop { mode, .. } => {
+                let to = match mode {
+                    StopMode::Stop => Beat::ZERO,
+                    StopMode::Pause => beat,
+                    StopMode::ReturnToStart => self.play_start,
+                };
+                if playing.is_none() && to == beat {
+                    return false;
+                }
+                self.transport.change(now, stopped(to), to != beat);
+            }
+            Command::Seek { to, .. } => {
+                let playback = match playing {
+                    Some(recording) => from_here(to, recording),
+                    None => stopped(to),
+                };
+                self.transport.change(now, playback, true);
+            }
+            Command::Loop { region, .. } => {
+                if region == self.transport.loop_region() {
+                    return false;
+                }
+                self.transport.change(now, carried, false);
+                self.transport.set_loop(region);
+            }
+            Command::Tempo { map, .. } => {
+                if map == *self.transport.tempo_map() {
+                    return false;
+                }
+                self.transport.change(now, carried, false);
+                self.transport.set_tempo(map);
+            }
+        }
+        true
+    }
+}

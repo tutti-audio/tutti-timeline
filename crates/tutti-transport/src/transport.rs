@@ -483,6 +483,33 @@ impl Transport {
         self.position_at(frame).tempo.to_frames_per_beat(self.rate)
     }
 
+    /// Puts `playback` in force from frame `now`, counting a jump there if `jump`.
+    ///
+    /// The count carries over: the wraps up to `now` are added to it, and a wrap on `now`
+    /// itself stays listed as a jump of this frame. Call it before changing the loop or the
+    /// tempo map, which those wraps are counted under.
+    pub(crate) fn change(&mut self, now: Frame, playback: Playback, jump: bool) {
+        let jumps = self.position_at(now).jumps;
+        let wrapped = self.jumps_between(now, Frame::new(now.get().saturating_add(1)));
+        self.jumps = jumps.after(u64::from(jump));
+        if jump || wrapped.total() > 0 {
+            self.jumped_at = Some(now);
+        } else if matches!(playback, Playback::Playing { .. }) {
+            self.jumped_at = None;
+        }
+        self.playback = playback;
+    }
+
+    /// Replaces the loop, which the caller has checked.
+    pub(crate) fn set_loop(&mut self, region: Option<LoopRegion>) {
+        self.loop_region = region;
+    }
+
+    /// Replaces the tempo map, which the caller has checked against the loop.
+    pub(crate) fn set_tempo(&mut self, tempo: TempoMap) {
+        self.tempo = tempo;
+    }
+
     fn stopped_beat(&self) -> Beat {
         match self.playback {
             Playback::Stopped { beat } => beat,

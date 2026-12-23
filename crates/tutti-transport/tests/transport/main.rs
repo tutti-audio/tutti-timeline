@@ -8,6 +8,7 @@ mod common;
 
 mod grid;
 mod loops;
+mod machine;
 mod no_alloc;
 mod reading;
 #[cfg(feature = "serde")]

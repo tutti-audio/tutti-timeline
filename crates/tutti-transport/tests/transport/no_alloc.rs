@@ -2,7 +2,7 @@
 
 use crate::common::*;
 use assert_no_alloc::assert_no_alloc;
-use tutti_transport::Transport;
+use tutti_transport::{At, Command, Machine, Transport};
 
 #[test]
 fn no_query_allocates() {
@@ -11,6 +11,19 @@ fn no_query_allocates() {
         .with_loop(Some(region(2.0, 10.0)))
         .unwrap();
     let still = stopped(ramp());
+    let mut machine = Machine::new(looped.clone());
+    for at in [
+        At::Beat(beat(9.0)),
+        At::NextGrid(length(4.0)),
+        At::NextBlock,
+    ] {
+        machine
+            .command(Command::Play { at: At::NextBlock }, frame(100))
+            .unwrap();
+        machine
+            .command(Command::Seek { to: beat(1.0), at }, frame(100))
+            .unwrap();
+    }
     let mut acc = 0;
     assert_no_alloc(|| {
         for transport in [&looped, &still] {
@@ -29,6 +42,7 @@ fn no_query_allocates() {
                     .frames_per_beat_at(at)
                     .map_or(0, |f| f.get() as u64);
                 acc += transport.playback().eq(&looped.playback()) as u64;
+                acc += machine.deadline().map_or(0, |f| f.get());
             }
         }
     });

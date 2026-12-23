@@ -2,8 +2,8 @@
 //! that stops being one fails to compile here.
 
 use tutti_transport::{
-    At, InvalidLoop, Jumped, Jumps, LoopRegion, LoopTooShort, NotFinite, PlayState, Playback,
-    Position, Transport,
+    At, Command, CommandError, InvalidLoop, Jumped, Jumps, LoopRegion, LoopTooShort, Machine,
+    NotFinite, PlayState, Playback, Position, StopMode, Transport,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -11,6 +11,10 @@ fn assert_send_sync<T: Send + Sync>() {}
 #[test]
 fn every_public_type_is_send_and_sync() {
     assert_send_sync::<At>();
+    assert_send_sync::<Command>();
+    assert_send_sync::<CommandError>();
+    assert_send_sync::<Machine>();
+    assert_send_sync::<StopMode>();
     assert_send_sync::<InvalidLoop>();
     assert_send_sync::<Jumped>();
     assert_send_sync::<Jumps>();
