@@ -5,5 +5,10 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod at;
+mod grid;
+mod loop_region;
+mod transport;
 
 pub use at::At;
+pub use loop_region::{InvalidLoop, LoopRegion, LoopTooShort};
+pub use transport::{Jumped, Jumps, NotFinite, PlayState, Playback, Position, Transport};

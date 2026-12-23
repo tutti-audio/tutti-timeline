@@ -1,0 +1,36 @@
+//! No query allocates: a block's thread asks them.
+
+use crate::common::*;
+use assert_no_alloc::assert_no_alloc;
+use tutti_transport::Transport;
+
+#[test]
+fn no_query_allocates() {
+    let meter = meter(&[(0.0, 4, 4), (8.0, 7, 8)]);
+    let looped = playing(Transport::new(ramp(), meter, RATE, BLOCK), 100, 0.0)
+        .with_loop(Some(region(2.0, 10.0)))
+        .unwrap();
+    let still = stopped(ramp());
+    let mut acc = 0;
+    assert_no_alloc(|| {
+        for transport in [&looped, &still] {
+            for step in 0..4_000 {
+                let at = frame(step * 977);
+                let to = frame(step * 977 + 500_000);
+                let position = transport.position_at(at);
+                acc += position.jumps.get() + position.bar.bar.get() as u64;
+                let target = beat(step as f64 * 0.01);
+                acc += transport.next_frame_at(target, at).map_or(0, |f| f.get());
+                acc += transport
+                    .next_grid_frame(length(0.25), at)
+                    .map_or(0, |f| f.get());
+                acc += transport.jumps_between(at, to).total();
+                acc += transport
+                    .frames_per_beat_at(at)
+                    .map_or(0, |f| f.get() as u64);
+                acc += transport.playback().eq(&looped.playback()) as u64;
+            }
+        }
+    });
+    assert!(acc > 0, "the calls ran");
+}

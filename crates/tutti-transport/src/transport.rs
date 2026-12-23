@@ -1,0 +1,581 @@
+use crate::at::is_grid;
+use crate::grid::{LINE_TOLERANCE, line_after};
+use crate::loop_region::{LoopRegion, LoopTooShort};
+use tutti_music::{BarPosition, MeterMap};
+use tutti_tempo::{FRAME_TOLERANCE, TempoMap, TempoView, first_frame_at_or_after};
+use tutti_units::{Beat, BeatDuration, Bpm, Frame, FramesPerBeat, SampleRate, Samples, Seconds};
+
+/// Whether the song position moves with the engine's frames, and from where.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Playback {
+    /// The position stays on `beat`.
+    Stopped {
+        /// The song position.
+        beat: Beat,
+    },
+    /// The position is `from` at the frame `since` and advances by the tempo map after it.
+    Playing {
+        /// The frame playback counts from: the snapshot answers from this frame on, and reads
+        /// an earlier one as this one.
+        since: Frame,
+        /// The song position at `since`.
+        from: Beat,
+        /// Whether what plays is also being recorded. No command of this crate sets it; a
+        /// [`Machine`](crate::Machine) keeps it while it plays.
+        recording: bool,
+    },
+}
+
+/// What the transport is doing, as a [`Position`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PlayState {
+    /// The position does not move.
+    Stopped,
+    /// The position advances with the frames.
+    Playing,
+    /// The position advances with the frames and is being recorded.
+    Recording,
+}
+
+/// A count of the places where the position is not continuous: each seek and each loop wrap
+/// adds one.
+///
+/// A consumer keeps the last value it read; a different one means what it was carrying over
+/// from the earlier position (a sounding note, a filter's state, a read ahead) no longer follows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Jumps(u64);
+
+impl Jumps {
+    /// Creates a count of `jumps`.
+    #[must_use]
+    pub const fn new(jumps: u64) -> Self {
+        Self(jumps)
+    }
+
+    /// Returns the count.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// The count `more` jumps later. It wraps: only a difference is read.
+    pub(crate) fn after(self, more: u64) -> Self {
+        Self(self.0.wrapping_add(more))
+    }
+}
+
+/// The reading of a transport at one frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Position {
+    /// The song position, inside the loop once playback has wrapped.
+    pub beat: Beat,
+    /// The tempo at `beat`.
+    pub tempo: Bpm,
+    /// The bar `beat` is in.
+    pub bar: BarPosition,
+    /// What the transport is doing.
+    pub state: PlayState,
+    /// The jumps up to and including this frame.
+    pub jumps: Jumps,
+}
+
+/// The most jump frames [`Jumped`] lists.
+const LISTED: usize = 4;
+
+/// The frames of a span at which the position jumps, as
+/// [`Transport::jumps_between`] returns them: the first few, and how many there are.
+///
+/// A span no longer than the largest block has at most one loop wrap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Jumped {
+    frames: [Frame; LISTED],
+    listed: usize,
+    total: u64,
+}
+
+impl Jumped {
+    /// The most frames [`frames`](Self::frames) lists.
+    pub const CAPACITY: usize = LISTED;
+
+    /// Returns the first [`CAPACITY`](Self::CAPACITY) jump frames of the span, in order.
+    #[must_use]
+    pub fn frames(&self) -> &[Frame] {
+        &self.frames[..self.listed]
+    }
+
+    /// Returns how many jump frames the span has, listed or not.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    fn push(&mut self, frame: Frame) {
+        if self.listed < LISTED {
+            self.frames[self.listed] = frame;
+            self.listed += 1;
+        }
+    }
+}
+
+/// A beat that is NaN or infinite, where a playback names one.
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+#[error("a playback's beat must be finite, not {}", .0.get())]
+pub struct NotFinite(pub Beat);
+
+/// The playback state at a point in time, as plain values: what any part of an engine reads to
+/// know where the song is at a frame.
+///
+/// A snapshot holds the tempo map, the meter map, the sample rate, the [`Playback`], the loop
+/// and the [`Jumps`] count. Nothing in it changes: a [`Machine`](crate::Machine) makes the next
+/// one. Building one allocates; asking it a question does not.
+///
+/// While playing, a snapshot answers from its `since` frame on and reads an earlier frame as
+/// that one. The frames before it belong to the snapshot published before.
+///
+/// # Loops
+///
+/// Playback that starts before a loop's end wraps to its start on reaching the end; playback
+/// that starts at or after the end plays on. A lap is as long as the region is in time, not
+/// rounded to whole frames, so laps do not drift: the k-th wrap is on the first frame at or
+/// after its exact time, and that frame reads the loop start, or less than a frame past it. A
+/// region shorter than the largest block is refused ([`LoopTooShort`]), so a block holds at
+/// most one wrap.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_music::MeterMap;
+/// use tutti_tempo::TempoMap;
+/// use tutti_transport::{LoopRegion, Playback, Transport};
+/// use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
+///
+/// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+/// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO, recording: false };
+/// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512))
+///     .with_playback(playing)?
+///     .with_loop(LoopRegion::new(Beat::ZERO, Beat::new(4.0)))?;
+///
+/// // Four beats are 96 000 frames: the wrap is on that frame and nowhere else.
+/// assert_eq!(transport.position_at(Frame::new(95_999)).jumps.get(), 0);
+/// assert_eq!(transport.position_at(Frame::new(96_000)).beat, Beat::ZERO);
+/// assert_eq!(transport.position_at(Frame::new(96_000)).jumps.get(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transport {
+    tempo: TempoMap,
+    meter: MeterMap,
+    rate: SampleRate,
+    max_block: Samples,
+    playback: Playback,
+    loop_region: Option<LoopRegion>,
+    /// The jumps before anything this snapshot plays.
+    jumps: Jumps,
+    /// The frame of the last jump that made this snapshot.
+    jumped_at: Option<Frame>,
+}
+
+/// The laps of a loop, in frames after the frame playback counts from.
+#[derive(Clone, Copy)]
+struct Laps {
+    /// To the first wrap.
+    first: f64,
+    /// Of each lap after it.
+    length: f64,
+}
+
+impl Laps {
+    /// The offset of the k-th wrap, `k` from 1.
+    fn wrap(self, k: u64) -> u64 {
+        frames_up_to(self.first + (k - 1) as f64 * self.length)
+    }
+
+    /// How many wraps are at or before the offset `u`.
+    fn wraps(self, u: u64) -> u64 {
+        if u < self.wrap(1) {
+            return 0;
+        }
+        let guess = libm::floor((u as f64 - self.first + FRAME_TOLERANCE) / self.length);
+        let mut k = (guess as u64).saturating_add(1);
+        // The quotient is within a rounding step of the answer, which `wrap` decides.
+        for _ in 0..2 {
+            if k > 1 && self.wrap(k) > u {
+                k -= 1;
+            }
+        }
+        for _ in 0..2 {
+            if self.wrap(k + 1) <= u {
+                k += 1;
+            }
+        }
+        k
+    }
+}
+
+/// [`first_frame_at_or_after`] for a distance that is not behind.
+fn frames_up_to(frames: f64) -> u64 {
+    first_frame_at_or_after(frames).max(0) as u64
+}
+
+/// A playing position: the frame it counts from, the beat there, and the loop it may wrap in.
+#[derive(Clone, Copy)]
+struct Anchor {
+    since: Frame,
+    from: Beat,
+    region: Option<LoopRegion>,
+}
+
+/// The grid a stopped transport counts on: the song laid on the engine's clock from frame 0,
+/// never wrapping.
+const FREE: Anchor = Anchor {
+    since: Frame::ZERO,
+    from: Beat::ZERO,
+    region: None,
+};
+
+impl Transport {
+    /// Creates a transport stopped on beat 0, without a loop.
+    ///
+    /// `rate` is the rate of the engine's frames and `max_block` the most frames it renders in
+    /// one block, which is the shortest a loop may be.
+    #[must_use]
+    pub fn new(tempo: TempoMap, meter: MeterMap, rate: SampleRate, max_block: Samples) -> Self {
+        Self {
+            tempo,
+            meter,
+            rate,
+            max_block,
+            playback: Playback::Stopped { beat: Beat::ZERO },
+            loop_region: None,
+            jumps: Jumps::default(),
+            jumped_at: None,
+        }
+    }
+
+    /// Returns this transport with `playback` in place of what it was doing, without counting a
+    /// jump.
+    ///
+    /// # Errors
+    ///
+    /// [`NotFinite`] if the playback's beat is NaN or infinite.
+    pub fn with_playback(mut self, playback: Playback) -> Result<Self, NotFinite> {
+        let (Playback::Stopped { beat } | Playback::Playing { from: beat, .. }) = playback;
+        if !beat.get().is_finite() {
+            return Err(NotFinite(beat));
+        }
+        self.playback = playback;
+        Ok(self)
+    }
+
+    /// Returns this transport with the loop `region`, or with none.
+    ///
+    /// # Errors
+    ///
+    /// [`LoopTooShort`] if the region spans fewer frames than the largest block at this tempo
+    /// and rate, or fewer than one.
+    pub fn with_loop(mut self, region: Option<LoopRegion>) -> Result<Self, LoopTooShort> {
+        if let Some(region) = region {
+            self.check_loop(&self.tempo, region)?;
+        }
+        self.loop_region = region;
+        Ok(self)
+    }
+
+    /// Whether `region` is long enough under `tempo`.
+    pub(crate) fn check_loop(
+        &self,
+        tempo: &TempoMap,
+        region: LoopRegion,
+    ) -> Result<(), LoopTooShort> {
+        let frames = self.frames(&mut tempo.view(self.rate), region.start(), region.end());
+        let bound = self.max_block.get().max(1) as f64;
+        if frames >= bound - FRAME_TOLERANCE {
+            Ok(())
+        } else {
+            Err(LoopTooShort {
+                region,
+                max_block: self.max_block,
+            })
+        }
+    }
+
+    /// Returns the tempo map.
+    #[must_use]
+    pub fn tempo_map(&self) -> &TempoMap {
+        &self.tempo
+    }
+
+    /// Returns the meter map.
+    #[must_use]
+    pub fn meter_map(&self) -> &MeterMap {
+        &self.meter
+    }
+
+    /// Returns the sample rate the frames are counted at.
+    #[must_use]
+    pub fn rate(&self) -> SampleRate {
+        self.rate
+    }
+
+    /// Returns the largest block, the shortest a loop may be.
+    #[must_use]
+    pub fn max_block(&self) -> Samples {
+        self.max_block
+    }
+
+    /// Returns what the transport is doing.
+    #[must_use]
+    pub fn playback(&self) -> Playback {
+        self.playback
+    }
+
+    /// Returns the loop, if one is set.
+    #[must_use]
+    pub fn loop_region(&self) -> Option<LoopRegion> {
+        self.loop_region
+    }
+
+    /// Returns the reading at `frame`.
+    ///
+    /// A stopped transport reads the same at every frame.
+    #[must_use]
+    pub fn position_at(&self, frame: Frame) -> Position {
+        let mut view = self.tempo.view(self.rate);
+        let (beat, state, wraps) = match self.anchor() {
+            None => (self.stopped_beat(), PlayState::Stopped, 0),
+            Some(anchor) => {
+                let u = frame.get().saturating_sub(anchor.since.get());
+                let wraps = self.laps(&mut view, anchor).map_or(0, |l| l.wraps(u));
+                let recording = matches!(
+                    self.playback,
+                    Playback::Playing {
+                        recording: true,
+                        ..
+                    }
+                );
+                let state = if recording {
+                    PlayState::Recording
+                } else {
+                    PlayState::Playing
+                };
+                (self.beat_at(&mut view, anchor, u as f64), state, wraps)
+            }
+        };
+        // A beat within the frame tolerance of a line is on it, so the bar and the tempo are
+        // those of the line, not of an ulp before it.
+        let on = match state {
+            PlayState::Stopped => beat,
+            PlayState::Playing | PlayState::Recording => {
+                let at = view.seconds_at(beat);
+                view.beat_at_seconds(at + Seconds::new(FRAME_TOLERANCE / self.rate.get()))
+            }
+        };
+        let here = self.meter.bar_at(beat);
+        let there = self.meter.bar_at(on);
+        let bar = if here.bar == there.bar && here.beat_in_bar == there.beat_in_bar {
+            here
+        } else {
+            there
+        };
+        Position {
+            beat,
+            tempo: view.tempo_at(on),
+            bar,
+            state,
+            jumps: self.jumps.after(wraps),
+        }
+    }
+
+    /// Returns the first frame at or after `from_frame` at which playback reaches `beat`,
+    /// following loop wraps: the next lap's frame once this lap's has passed. A beat in the
+    /// loop's last frame, too close to the end to have a frame before the wrap, is reached on
+    /// the wrap.
+    ///
+    /// `None` when playback never does: the transport is stopped, the beat is behind and no
+    /// loop returns to it, the loop wraps before reaching it, or the beat is NaN.
+    #[must_use]
+    pub fn next_frame_at(&self, beat: Beat, from_frame: Frame) -> Option<Frame> {
+        let anchor = self.anchor()?;
+        self.reaches(&mut self.tempo.view(self.rate), anchor, beat, from_frame)
+    }
+
+    /// Returns the first frame at or after `from_frame` on which a multiple of `grid` falls.
+    ///
+    /// The multiples are counted from the meter change in force, and each change is one of them,
+    /// so a grid of the bar's length is the bar lines on both sides of a change of signature.
+    ///
+    /// A stopped transport has no moving position, so its grid is the song laid on the engine's
+    /// clock: beat 0 on frame 0, by the tempo map, without the loop. A quantized start from
+    /// stopped falls on that grid.
+    ///
+    /// `None` when `grid` is not finite and longer than zero, or no line is ever reached (a
+    /// loop with no multiple inside it, once the lines before it have passed).
+    #[must_use]
+    pub fn next_grid_frame(&self, grid: BeatDuration, from_frame: Frame) -> Option<Frame> {
+        if !is_grid(grid) {
+            return None;
+        }
+        let mut view = self.tempo.view(self.rate);
+        let anchor = self.anchor().unwrap_or(FREE);
+        // A line is reached at or after `from_frame` when it is past the frame before it.
+        let before =
+            from_frame.get().saturating_sub(anchor.since.get()) as f64 - 1.0 + FRAME_TOLERANCE;
+        let beat = self.beat_at(&mut view, anchor, before);
+        let first = line_after(&self.meter, grid, beat);
+        // The next line in this lap, the one after it should rounding put the first behind,
+        // and the first line of the next lap.
+        let lines = [
+            Some(first),
+            Some(line_after(&self.meter, grid, first)),
+            anchor.region.map(|region| {
+                let start = region.start() - BeatDuration::new(LINE_TOLERANCE);
+                line_after(&self.meter, grid, start)
+            }),
+        ];
+        lines
+            .into_iter()
+            .flatten()
+            .filter_map(|line| self.reaches(&mut view, anchor, line, from_frame))
+            .min()
+    }
+
+    /// Returns the frames in `from..to` at which the position jumps: the frame of the seek that
+    /// made this snapshot, and each loop wrap.
+    ///
+    /// A wrap on frame `f` means `f - 1` reads the end of the region and `f` its start.
+    #[must_use]
+    pub fn jumps_between(&self, from: Frame, to: Frame) -> Jumped {
+        let mut jumped = Jumped {
+            frames: [Frame::ZERO; LISTED],
+            listed: 0,
+            total: 0,
+        };
+        if to <= from {
+            return jumped;
+        }
+        if let Some(frame) = self.jumped_at.filter(|f| *f >= from && *f < to) {
+            jumped.push(frame);
+            jumped.total = 1;
+        }
+        let Some(anchor) = self.anchor() else {
+            return jumped;
+        };
+        let Some(laps) = self.laps(&mut self.tempo.view(self.rate), anchor) else {
+            return jumped;
+        };
+        // Wraps are at least a frame after `since`, so none is at or before offset 0.
+        let before = |frame: Frame| match frame.get().saturating_sub(anchor.since.get()) {
+            0 => 0,
+            u => laps.wraps(u - 1),
+        };
+        let (passed, reached) = (before(from), before(to));
+        jumped.total += reached - passed;
+        for k in (passed + 1..=reached).take(LISTED) {
+            jumped.push(Frame::new(anchor.since.get().saturating_add(laps.wrap(k))));
+        }
+        jumped
+    }
+
+    /// Returns the frames in a beat at the tempo of `frame`, or `None` when the figure is not
+    /// one an `f64` holds.
+    #[must_use]
+    pub fn frames_per_beat_at(&self, frame: Frame) -> Option<FramesPerBeat> {
+        self.position_at(frame).tempo.to_frames_per_beat(self.rate)
+    }
+
+    fn stopped_beat(&self) -> Beat {
+        match self.playback {
+            Playback::Stopped { beat } => beat,
+            Playback::Playing { from, .. } => from,
+        }
+    }
+
+    fn anchor(&self) -> Option<Anchor> {
+        match self.playback {
+            Playback::Stopped { .. } => None,
+            Playback::Playing { since, from, .. } => Some(Anchor {
+                since,
+                from,
+                region: self.loop_region,
+            }),
+        }
+    }
+
+    /// The frames from beat `from` to beat `to`, with their fraction.
+    fn frames(&self, view: &mut TempoView<'_>, from: Beat, to: Beat) -> f64 {
+        (view.seconds_at(to).get() - view.seconds_at(from).get()) * self.rate.get()
+    }
+
+    /// The laps `anchor` wraps in; `None` without a loop, or from at or after its end.
+    fn laps(&self, view: &mut TempoView<'_>, anchor: Anchor) -> Option<Laps> {
+        let region = anchor.region?;
+        let first = self.frames(view, anchor.from, region.end());
+        (first > FRAME_TOLERANCE).then(|| Laps {
+            first,
+            length: self.frames(view, region.start(), region.end()),
+        })
+    }
+
+    /// The beat `u` frames after the anchor's frame; `u` may be a fraction, or behind it.
+    fn beat_at(&self, view: &mut TempoView<'_>, anchor: Anchor, u: f64) -> Beat {
+        let laps = self.laps(view, anchor);
+        let wraps = laps.map_or(0, |l| l.wraps(libm::floor(u).max(0.0) as u64));
+        let (origin, offset) = match (laps, anchor.region) {
+            (Some(laps), Some(region)) if wraps > 0 => {
+                let lap = laps.first + (wraps - 1) as f64 * laps.length;
+                (region.start(), (u - lap).max(0.0))
+            }
+            _ => (anchor.from, u),
+        };
+        if offset.abs() <= FRAME_TOLERANCE {
+            return origin;
+        }
+        let at = view.seconds_at(origin) + Seconds::new(offset / self.rate.get());
+        view.beat_at_seconds(at)
+    }
+
+    /// The first frame at or after `from_frame` at which `anchor` reaches `beat`.
+    fn reaches(
+        &self,
+        view: &mut TempoView<'_>,
+        anchor: Anchor,
+        beat: Beat,
+        from_frame: Frame,
+    ) -> Option<Frame> {
+        if !beat.get().is_finite() {
+            return None;
+        }
+        let at_least = from_frame.get().saturating_sub(anchor.since.get());
+        let frame = |u: u64| Frame::new(anchor.since.get().saturating_add(u));
+        let ahead = first_frame_at_or_after(self.frames(view, anchor.from, beat));
+        let first_pass = u64::try_from(ahead).ok().filter(|u| *u >= at_least);
+
+        let (Some(laps), Some(region)) = (self.laps(view, anchor), anchor.region) else {
+            return first_pass.map(frame);
+        };
+        if beat >= region.end() {
+            return None;
+        }
+        if let Some(u) = first_pass {
+            return Some(frame(u));
+        }
+        if beat < region.start() {
+            return None;
+        }
+        let into = self.frames(view, region.start(), beat);
+        let in_lap = |n: u64| frames_up_to(laps.first + (n - 1) as f64 * laps.length + into);
+        let guess = libm::floor((at_least as f64 - laps.first - into) / laps.length);
+        let mut n = (guess.max(0.0) as u64).saturating_add(1);
+        for _ in 0..2 {
+            if n > 1 && in_lap(n - 1) >= at_least {
+                n -= 1;
+            }
+        }
+        for _ in 0..3 {
+            if in_lap(n) < at_least {
+                n += 1;
+            }
+        }
+        Some(frame(in_lap(n)))
+    }
+}

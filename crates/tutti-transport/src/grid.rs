@@ -1,0 +1,29 @@
+//! The lines of a grid: multiples of a length, counted from the meter change in force.
+
+use tutti_music::MeterMap;
+use tutti_units::{Beat, BeatDuration};
+
+/// Two beats this close are one line: far below a frame at any tempo a grid is used at.
+pub(crate) const LINE_TOLERANCE: f64 = 1e-9;
+
+/// Returns the first line after `beat` of the grid of `grid` under `meter`.
+///
+/// The lines are the beat of each meter change and every `grid` from it up to the next one, so
+/// a grid of one bar is the bar lines on both sides of a change of signature. Before beat 0 the
+/// first change's grid goes on backwards.
+pub(crate) fn line_after(meter: &MeterMap, grid: BeatDuration, beat: Beat) -> Beat {
+    let changes = meter.changes();
+    let in_force = changes
+        .partition_point(|c| c.beat <= beat)
+        .saturating_sub(1);
+    let origin = changes[in_force].beat;
+    let mut index = libm::floor((beat - origin) / grid) + 1.0;
+    if origin + grid * index <= beat {
+        index += 1.0;
+    }
+    let line = origin + grid * index;
+    match meter.change_after(beat) {
+        Some(change) if line.get() >= change.get() - LINE_TOLERANCE => change,
+        _ => line,
+    }
+}

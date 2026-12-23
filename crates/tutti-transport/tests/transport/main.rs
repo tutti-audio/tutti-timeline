@@ -1,4 +1,14 @@
-//! The transport's frame figures, over constructed frames only.
+//! The transport's frame figures, over constructed frames only. The binary installs
+//! `AllocDisabler`, so an allocation inside an `assert_no_alloc` closure aborts.
 
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+mod common;
+
+mod grid;
+mod loops;
+mod no_alloc;
+mod reading;
 #[cfg(feature = "serde")]
 mod serde;

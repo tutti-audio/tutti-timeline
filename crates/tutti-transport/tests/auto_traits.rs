@@ -1,0 +1,24 @@
+//! Every public type is `Send + Sync`, so a snapshot crosses to the audio thread. A type
+//! that stops being one fails to compile here.
+
+use tutti_transport::{
+    At, InvalidLoop, Jumped, Jumps, LoopRegion, LoopTooShort, NotFinite, PlayState, Playback,
+    Position, Transport,
+};
+
+fn assert_send_sync<T: Send + Sync>() {}
+
+#[test]
+fn every_public_type_is_send_and_sync() {
+    assert_send_sync::<At>();
+    assert_send_sync::<InvalidLoop>();
+    assert_send_sync::<Jumped>();
+    assert_send_sync::<Jumps>();
+    assert_send_sync::<LoopRegion>();
+    assert_send_sync::<LoopTooShort>();
+    assert_send_sync::<NotFinite>();
+    assert_send_sync::<PlayState>();
+    assert_send_sync::<Playback>();
+    assert_send_sync::<Position>();
+    assert_send_sync::<Transport>();
+}

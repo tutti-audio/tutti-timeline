@@ -25,6 +25,8 @@ tutti-units = { workspace = true }
 # Beats and frames are converted by the tempo map; bars are named by the meter map.
 tutti-tempo = { workspace = true }
 tutti-music = { workspace = true }
+# Rounding and floor in pure Rust, so a figure does not depend on the platform's C library.
+libm = "0.2.15"
 # The fixed-capacity queue of pending commands.
 arrayvec = { version = "0.7.6", default-features = false }
 serde = { version = "1.0.200", optional = true, default-features = false, features = ["derive"] }
