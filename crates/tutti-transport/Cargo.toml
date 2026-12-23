@@ -1,0 +1,41 @@
+[package]
+name = "tutti-transport"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "The playback state of an audio timeline as plain values, and the sans-IO state machine that changes it on exact frames"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+exclude = ["tests/"]
+keywords = ["audio", "transport", "daw", "sequencer", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# `Serialize`/`Deserialize` on `At` and `LoopRegion`, each read back through its own check,
+# with the unit newtypes they are built from.
+serde = ["dep:serde", "tutti-units/serde", "tutti-tempo/serde", "tutti-music/serde"]
+
+[dependencies]
+tutti-units = { workspace = true }
+# Beats and frames are converted by the tempo map; bars are named by the meter map.
+tutti-tempo = { workspace = true }
+tutti-music = { workspace = true }
+# The fixed-capacity queue of pending commands.
+arrayvec = { version = "0.7.6", default-features = false }
+serde = { version = "1.0.200", optional = true, default-features = false, features = ["derive"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tutti-test-support = { workspace = true }
+assert_no_alloc = { version = "1.1.2", default-features = false }
+serde = { version = "1.0.200", default-features = false }
+serde_json = "1.0.100"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
