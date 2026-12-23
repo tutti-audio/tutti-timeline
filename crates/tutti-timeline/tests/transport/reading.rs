@@ -2,7 +2,7 @@
 
 use crate::common::*;
 use tutti_tempo::{TempoMap, TempoPoint};
-use tutti_transport::{NotFinite, PlayState, Playback};
+use tutti_timeline::{NotFinite, PlayState, Playback};
 use tutti_units::{Beat, Frame};
 
 #[test]

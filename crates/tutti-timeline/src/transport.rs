@@ -146,7 +146,7 @@ pub struct NotFinite(pub Beat);
 /// ```
 /// use tutti_music::MeterMap;
 /// use tutti_tempo::TempoMap;
-/// use tutti_transport::{LoopRegion, Playback, Transport};
+/// use tutti_timeline::{LoopRegion, Playback, Transport};
 /// use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 ///
 /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());

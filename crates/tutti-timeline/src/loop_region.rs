@@ -14,7 +14,7 @@ use tutti_units::{Beat, BeatDuration, LoopRange, Samples};
 /// # Examples
 ///
 /// ```
-/// use tutti_transport::LoopRegion;
+/// use tutti_timeline::LoopRegion;
 /// use tutti_units::{Beat, BeatDuration};
 ///
 /// let region = LoopRegion::new(Beat::new(4.0), Beat::new(8.0)).unwrap();

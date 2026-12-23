@@ -2,7 +2,7 @@
 
 use crate::common::*;
 use assert_no_alloc::assert_no_alloc;
-use tutti_transport::{At, Command, Machine, Transport};
+use tutti_timeline::{At, Command, Machine, Transport};
 
 #[test]
 fn no_query_allocates() {

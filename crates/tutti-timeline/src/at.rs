@@ -15,7 +15,7 @@ use tutti_units::{Beat, BeatDuration, Frame};
 /// # Examples
 ///
 /// ```
-/// use tutti_transport::At;
+/// use tutti_timeline::At;
 /// use tutti_units::{Beat, Frame};
 ///
 /// assert_eq!(At::from(Frame::new(48_000)), At::Frame(Frame::new(48_000)));

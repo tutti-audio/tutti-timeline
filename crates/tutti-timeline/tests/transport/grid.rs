@@ -1,7 +1,7 @@
 //! Grid lines: multiples from the meter change in force, stopped or playing.
 
 use crate::common::*;
-use tutti_transport::Transport;
+use tutti_timeline::Transport;
 use tutti_units::Frame;
 
 /// 4/4 for two bars, then 3/4 from beat 8 (frame 192 000).

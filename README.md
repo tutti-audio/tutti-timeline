@@ -1,14 +1,14 @@
-# tutti-transport
+# tutti-timeline
 
-[![CI](https://github.com/tutti-audio/tutti-transport/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-transport/actions/workflows/ci.yml)
+[![CI](https://github.com/tutti-audio/tutti-timeline/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-timeline/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](Cargo.toml)
 
 The playback state of an audio timeline, and the state machine that changes it: where the song
 is at a frame, and play, stop, seek, loop and tempo changes that take effect on exact frames.
 
-One crate, [`tutti-transport`](crates/tutti-transport), `no_std` with `alloc`; its
-[README](crates/tutti-transport/README.md) has a worked example and lists what is not there
+One crate, [`tutti-timeline`](crates/tutti-timeline), `no_std` with `alloc`; its
+[README](crates/tutti-timeline/README.md) has a worked example and lists what is not there
 yet.
 
 ## What belongs here

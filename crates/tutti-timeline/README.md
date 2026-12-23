@@ -1,4 +1,4 @@
-# tutti-transport
+# tutti-timeline
 
 The playback state of an audio timeline as plain values, and the state machine that changes
 it on exact frames.
@@ -18,7 +18,7 @@ bar, then read it.
 ```rust
 use tutti_music::MeterMap;
 use tutti_tempo::TempoMap;
-use tutti_transport::{At, Command, Machine, PlayState, Transport};
+use tutti_timeline::{At, Command, Machine, PlayState, Transport};
 use tutti_units::{Beat, BeatDuration, Bpm, Frame, SampleRate, Samples};
 
 let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
@@ -47,7 +47,7 @@ assert_eq!(
     playing.next_grid_frame(sixteenth, Frame::new(120_001)),
     Some(Frame::new(126_000)),
 );
-# Ok::<(), tutti_transport::CommandError>(())
+# Ok::<(), tutti_timeline::CommandError>(())
 ```
 
 ## Rules
@@ -84,8 +84,8 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
 without any additional terms or conditions.
 
-[`Transport`]: https://docs.rs/tutti-transport/latest/tutti_transport/struct.Transport.html
-[`Machine`]: https://docs.rs/tutti-transport/latest/tutti_transport/struct.Machine.html
-[`At`]: https://docs.rs/tutti-transport/latest/tutti_transport/enum.At.html
-[`Jumps`]: https://docs.rs/tutti-transport/latest/tutti_transport/struct.Jumps.html
-[`LoopRegion`]: https://docs.rs/tutti-transport/latest/tutti_transport/struct.LoopRegion.html
+[`Transport`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html
+[`Machine`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Machine.html
+[`At`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/enum.At.html
+[`Jumps`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Jumps.html
+[`LoopRegion`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.LoopRegion.html

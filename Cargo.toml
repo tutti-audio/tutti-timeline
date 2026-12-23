@@ -7,7 +7,7 @@ edition = "2024"
 # Equals the pinned development toolchain in `rust-toolchain.toml`.
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/tutti-audio/tutti-transport"
+repository = "https://github.com/tutti-audio/tutti-timeline"
 
 [workspace.dependencies]
 # The sibling repositories are git dependencies, pinned by revision, until they are on

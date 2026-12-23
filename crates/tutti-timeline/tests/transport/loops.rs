@@ -1,7 +1,7 @@
 //! A loop wraps on an exact frame, and every query follows it.
 
 use crate::common::*;
-use tutti_transport::{InvalidLoop, Jumps, LoopRegion, LoopTooShort, Transport};
+use tutti_timeline::{InvalidLoop, Jumps, LoopRegion, LoopTooShort, Transport};
 use tutti_units::{Beat, Frame};
 
 /// Loop of four beats from 0: 96 000 frames a lap.

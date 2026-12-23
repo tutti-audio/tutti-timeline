@@ -50,7 +50,7 @@ struct Due {
 /// ```
 /// use tutti_music::MeterMap;
 /// use tutti_tempo::TempoMap;
-/// use tutti_transport::{At, Command, Machine, Transport};
+/// use tutti_timeline::{At, Command, Machine, Transport};
 /// use tutti_units::{Beat, BeatDuration, Bpm, Frame, SampleRate, Samples};
 ///
 /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
@@ -62,7 +62,7 @@ struct Due {
 /// assert_eq!(machine.deadline(), Some(Frame::new(96_000)));
 /// let playing = machine.advance(Frame::new(96_000)).unwrap();
 /// assert_eq!(playing.position_at(Frame::new(120_000)).beat, Beat::new(1.0));
-/// # Ok::<(), tutti_transport::CommandError>(())
+/// # Ok::<(), tutti_timeline::CommandError>(())
 /// ```
 #[derive(Clone, Debug)]
 pub struct Machine {

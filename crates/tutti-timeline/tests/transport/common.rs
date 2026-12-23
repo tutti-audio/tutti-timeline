@@ -2,7 +2,7 @@
 
 use tutti_music::{MeterChange, MeterMap, TimeSignature};
 use tutti_tempo::{TempoMap, TempoPoint};
-use tutti_transport::{LoopRegion, Playback, Transport};
+use tutti_timeline::{LoopRegion, Playback, Transport};
 use tutti_units::{Beat, BeatDuration, Bpm, Frame, SampleRate, Samples};
 
 pub(crate) const RATE: SampleRate = SampleRate::HZ_48000;

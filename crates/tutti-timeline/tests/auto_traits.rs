@@ -1,7 +1,7 @@
 //! Every public type is `Send + Sync`, so a snapshot crosses to the audio thread. A type
 //! that stops being one fails to compile here.
 
-use tutti_transport::{
+use tutti_timeline::{
     At, Command, CommandError, InvalidLoop, Jumped, Jumps, LoopRegion, LoopTooShort, Machine,
     NotFinite, PlayState, Playback, Position, StopMode, Transport,
 };
