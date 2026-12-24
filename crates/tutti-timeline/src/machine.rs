@@ -42,7 +42,8 @@ struct Due {
 /// ([`late_commands`](Self::late_commands)). [`At::NextBlock`] is never late.
 ///
 /// A time is resolved against the snapshot in force, and again after each change: a tempo
-/// change moves the frame of a pending beat or grid line. A beat that the transport has not
+/// change moves the frame of a pending beat or grid line, and a meter change that of a grid
+/// line. A beat that the transport has not
 /// reached waits, also while stopped or while a loop keeps playback from it; one already
 /// behind is late. Commands due on the same frame apply in the order given.
 ///
@@ -255,7 +256,7 @@ impl Machine {
                         StopMode::ReturnToStart => self.play_start,
                     });
                 }
-                Command::Loop { .. } | Command::Tempo { .. } => {}
+                Command::Loop { .. } | Command::Tempo { .. } | Command::Meter { .. } => {}
             }
         }
         // What has no frame yet.
@@ -412,6 +413,14 @@ impl Machine {
                 }
                 self.transport.change(now, carried, false);
                 self.transport.set_tempo(map);
+            }
+            Command::Meter { map, .. } => {
+                if map == *self.transport.meter_map() {
+                    return false;
+                }
+                // The meter is no part of where the position is: the anchor stays, so every
+                // frame reads the same beat, to the bit.
+                self.transport.set_meter(map);
             }
         }
         true

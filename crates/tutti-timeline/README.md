@@ -86,13 +86,16 @@ asked on and has no clock.
 - A grid's lines are counted from the meter change in force, and each change is a line.
   `Transport::grid_position_of` reads the line in force at a beat and how far past it the beat
   is, and `Transport::grid_position_at` does so at a frame.
+- A change of meter map (`Command::Meter`) does not move the position. Bars are numbered by the
+  new map from beat 0, and a command queued for a grid line takes the first line of the new map
+  from the frame of the change.
 
 ## Later
 
 Not in this crate yet:
 
 - count-in;
-- a command that changes the meter map or the sample rate;
+- a command that changes the sample rate;
 - external sync (MIDI clock, timecode, Link);
 - varispeed and scrub.
 

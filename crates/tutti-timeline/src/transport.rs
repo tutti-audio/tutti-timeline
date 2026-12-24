@@ -408,7 +408,7 @@ impl Transport {
     /// [`Play`](crate::Command::Play)s that would start a stopped transport and
     /// [`Seek`](crate::Command::Seek)s. One with no frame yet comes after every one that has
     /// one. It is what the queue says under this snapshot: a command applied before it (a
-    /// tempo change) can move it, and the snapshot that command makes says where to.
+    /// tempo or meter change) can move it, and the snapshot that command makes says where to.
     #[must_use]
     pub fn pending_jump(&self) -> Option<PendingJump> {
         self.pending
@@ -480,7 +480,8 @@ impl Transport {
     /// Returns the first frame at or after `from_frame` on which a multiple of `grid` falls.
     ///
     /// The multiples are counted from the meter change in force, and each change is one of them,
-    /// so a grid of the bar's length is the bar lines on both sides of a change of signature.
+    /// so a grid as long as a bar is the bar lines for as long as that signature is in force.
+    /// The length is in beats: a change of signature does not change it.
     ///
     /// A stopped transport has no moving position, so its grid is the song laid on the engine's
     /// clock: beat 0 on frame 0, by the tempo map, without the loop. A quantized start from
@@ -735,6 +736,11 @@ impl Transport {
     /// Replaces the tempo map, which the caller has checked against the loop.
     pub(crate) fn set_tempo(&mut self, tempo: TempoMap) {
         self.tempo = tempo;
+    }
+
+    /// Replaces the meter map.
+    pub(crate) fn set_meter(&mut self, meter: MeterMap) {
+        self.meter = meter;
     }
 
     pub(crate) fn stopped_beat(&self) -> Beat {

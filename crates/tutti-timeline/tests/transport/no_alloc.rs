@@ -9,8 +9,8 @@ use tutti_units::{Beat, Seconds};
 
 #[test]
 fn no_query_allocates() {
-    let meter = meter(&[(0.0, 4, 4), (8.0, 7, 8)]);
-    let looped = playing(Transport::new(ramp(), meter, RATE, BLOCK), 100, 0.0)
+    let changing = meter(&[(0.0, 4, 4), (8.0, 7, 8)]);
+    let looped = playing(Transport::new(ramp(), changing, RATE, BLOCK), 100, 0.0)
         .with_loop(Some(region(2.0, 10.0)))
         .unwrap();
     let still = stopped(ramp());
@@ -38,7 +38,19 @@ fn no_query_allocates() {
     let mut driven = Machine::new(looped.clone());
     let mut locate = Locate::new(driven.transport().locates(), beat(0.0), 4, frame(0), None);
     let mut cursor = RunCursor::default();
+    let mut metered = Machine::new(looped.clone());
+    let remeter = Command::Meter {
+        map: meter(&[(0.0, 3, 4)]),
+        at: At::NextGrid(length(4.0)),
+    };
     assert_no_alloc(|| {
+        acc += u64::from(metered.command(remeter, frame(100)).unwrap().is_some());
+        let stop = Command::Stop {
+            at: At::NextGrid(length(3.0)),
+            mode: StopMode::Pause,
+        };
+        acc += u64::from(metered.command(stop, frame(100)).unwrap().is_some());
+        acc += metered.deadline().map_or(0, |f| f.get());
         for transport in [&looped, &still] {
             for step in 0..4_000 {
                 let at = frame(step * 977);

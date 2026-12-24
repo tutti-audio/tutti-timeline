@@ -1,5 +1,6 @@
 use crate::at::At;
 use crate::loop_region::{LoopRegion, LoopTooShort};
+use tutti_music::MeterMap;
 use tutti_tempo::TempoMap;
 use tutti_units::Beat;
 
@@ -17,7 +18,7 @@ pub enum StopMode {
 /// A change to the transport and when it takes effect.
 ///
 /// A command that changes nothing when it takes effect (a play while playing, a pause while
-/// stopped, the loop or tempo map already in force) publishes nothing.
+/// stopped, the loop, tempo map or meter map already in force) publishes nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     /// Starts playing from the position, if stopped.
@@ -57,6 +58,41 @@ pub enum Command {
         /// When it applies.
         at: At,
     },
+    /// Replaces the meter map. The position does not move and nothing jumps: what changes is
+    /// how the song is counted, its bars and the lines of its grids.
+    ///
+    /// # Bars
+    ///
+    /// Bars are numbered by the new map from beat 0, those before the position too; nothing is
+    /// carried over from the old one. A map made with
+    /// [`MeterMap::with_change_at`] keeps the changes before a beat, so the bars before it keep
+    /// their numbers, and the change starts a bar: one it cuts short is counted as a bar. The
+    /// snapshot with the new map reads every frame by it, one before the change took effect
+    /// too.
+    ///
+    /// # Queued commands
+    ///
+    /// A command timed by [`At::NextGrid`] takes the lines of the new map from the frame this
+    /// takes effect on: it is due on the first of them at or after that frame, earlier or later
+    /// than it was. A line the new map puts before that frame is passed over, and the command
+    /// is not late for it. The grid's length stays the one the command names, in beats: a
+    /// change of signature moves where the lines are counted from, and does not turn a bar of
+    /// the old length into one of the new.
+    ///
+    /// What is due on one frame is found before any of it applies, so a command due there by a
+    /// line of the old map still applies there. The commands then apply in the order given: of
+    /// several meter maps the last stands, and a tempo map and a meter map do not affect each
+    /// other. A meter change timed by [`At::NextGrid`] is itself due on a line of the map it
+    /// replaces.
+    ///
+    /// Applying it frees the map it replaces, on the thread that calls
+    /// [`Machine::advance`](crate::Machine::advance).
+    Meter {
+        /// The new map.
+        map: MeterMap,
+        /// When it applies.
+        at: At,
+    },
 }
 
 impl Command {
@@ -68,7 +104,8 @@ impl Command {
             | Self::Stop { at, .. }
             | Self::Seek { at, .. }
             | Self::Loop { at, .. }
-            | Self::Tempo { at, .. } => at,
+            | Self::Tempo { at, .. }
+            | Self::Meter { at, .. } => at,
         }
     }
 }

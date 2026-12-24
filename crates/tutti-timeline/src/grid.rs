@@ -9,8 +9,8 @@ pub(crate) const LINE_TOLERANCE: f64 = 1e-9;
 /// Returns the first line after `beat` of the grid of `grid` under `meter`.
 ///
 /// The lines are the beat of each meter change and every `grid` from it up to the next one, so
-/// a grid of one bar is the bar lines on both sides of a change of signature. Before beat 0 the
-/// first change's grid goes on backwards.
+/// a grid as long as the bar of a signature is its bar lines. Before beat 0 the first change's
+/// grid goes on backwards.
 pub(crate) fn line_after(meter: &MeterMap, grid: BeatDuration, beat: Beat) -> Beat {
     let changes = meter.changes();
     let in_force = changes

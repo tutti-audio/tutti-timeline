@@ -10,6 +10,7 @@ mod grid;
 mod locate;
 mod loops;
 mod machine;
+mod meter;
 mod no_alloc;
 mod reading;
 mod runs;
