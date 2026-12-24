@@ -91,8 +91,6 @@ asked on and has no clock.
 
 Not in this crate yet:
 
-- record and punch (a playback can be marked as recording; no command does it);
-- loop recording;
 - count-in;
 - a command that changes the meter map or the sample rate;
 - external sync (MIDI clock, timecode, Link);

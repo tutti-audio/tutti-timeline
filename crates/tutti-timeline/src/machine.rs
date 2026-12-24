@@ -367,28 +367,22 @@ impl Machine {
     /// Applies `command` on frame `now`, and says whether the snapshot changed.
     fn apply(&mut self, command: Command, now: Frame) -> bool {
         let beat = self.transport.position_at(now).beat;
-        let playing = match self.transport.playback() {
-            Playback::Stopped { .. } => None,
-            Playback::Playing { recording, .. } => Some(recording),
-        };
+        let playing = matches!(self.transport.playback(), Playback::Playing { .. });
         let stopped = |beat| Playback::Stopped { beat };
-        let from_here = |from, recording| Playback::Playing {
-            since: now,
-            from,
-            recording,
-        };
-        // Playing on from here keeps the beat under a new anchor.
-        let carried = match playing {
-            Some(recording) => from_here(beat, recording),
-            None => stopped(beat),
+        let from_here = |from| Playback::Playing { since: now, from };
+        // The position stays where it is from `now` on; playing on keeps it under a new anchor.
+        let carried = if playing {
+            from_here(beat)
+        } else {
+            stopped(beat)
         };
         match command {
             Command::Play { .. } => {
-                if playing.is_some() {
+                if playing {
                     return false;
                 }
                 self.play_start = beat;
-                self.transport.change(now, from_here(beat, false), false);
+                self.transport.change(now, from_here(beat), false);
             }
             Command::Stop { mode, .. } => {
                 let to = match mode {
@@ -396,16 +390,13 @@ impl Machine {
                     StopMode::Pause => beat,
                     StopMode::ReturnToStart => self.play_start,
                 };
-                if playing.is_none() && to == beat {
+                if !playing && to == beat {
                     return false;
                 }
                 self.transport.change(now, stopped(to), to != beat);
             }
             Command::Seek { to, .. } => {
-                let playback = match playing {
-                    Some(recording) => from_here(to, recording),
-                    None => stopped(to),
-                };
+                let playback = if playing { from_here(to) } else { stopped(to) };
                 self.transport.change(now, playback, true);
             }
             Command::Loop { region, .. } => {

@@ -65,7 +65,6 @@ fn a_quantized_play_starts_on_the_next_bars_frame() {
         Playback::Playing {
             since: frame(96_000),
             from: Beat::ZERO,
-            recording: false
         }
     );
     assert_eq!(beat_on(transport, 120_000), beat(1.0));

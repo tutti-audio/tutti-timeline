@@ -36,18 +36,6 @@ fn playing_advances_a_beat_in_24_000_frames_from_where_it_counts() {
 }
 
 #[test]
-fn a_recording_playback_reads_as_recording() {
-    let transport = stopped(tempo(120.0))
-        .with_playback(Playback::Playing {
-            since: Frame::ZERO,
-            from: Beat::ZERO,
-            recording: true,
-        })
-        .unwrap();
-    assert_eq!(transport.position_at(frame(1)).state, PlayState::Recording);
-}
-
-#[test]
 fn a_beat_that_is_not_finite_is_refused() {
     for figure in [f64::NAN, f64::INFINITY] {
         let playback = Playback::Stopped { beat: beat(figure) };

@@ -20,9 +20,6 @@ pub enum Playback {
         since: Frame,
         /// The song position at `since`.
         from: Beat,
-        /// Whether what plays is also being recorded. No command of this crate sets it; a
-        /// [`Machine`](crate::Machine) keeps it while it plays.
-        recording: bool,
     },
 }
 
@@ -33,8 +30,6 @@ pub enum PlayState {
     Stopped,
     /// The position advances with the frames.
     Playing,
-    /// The position advances with the frames and is being recorded.
-    Recording,
 }
 
 /// A count of the places where the position is not continuous: each seek and each loop wrap
@@ -194,7 +189,7 @@ pub struct NotFinite(pub Beat);
 /// use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 ///
 /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
-/// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO, recording: false };
+/// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO };
 /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512))
 ///     .with_playback(playing)?
 ///     .with_loop(LoopRegion::new(Beat::ZERO, Beat::new(4.0)))?;
@@ -440,26 +435,15 @@ impl Transport {
             Some(anchor) => {
                 let u = frame.get().saturating_sub(anchor.since.get());
                 let wraps = self.laps(&mut view, anchor).map_or(0, |l| l.wraps(u));
-                let recording = matches!(
-                    self.playback,
-                    Playback::Playing {
-                        recording: true,
-                        ..
-                    }
-                );
-                let state = if recording {
-                    PlayState::Recording
-                } else {
-                    PlayState::Playing
-                };
-                (self.beat_at(&mut view, anchor, u as f64), state, wraps)
+                let beat = self.beat_at(&mut view, anchor, u as f64);
+                (beat, PlayState::Playing, wraps)
             }
         };
         // A beat within the frame tolerance of a line is on it, so the bar and the tempo are
         // those of the line, not of an ulp before it.
         let on = match state {
             PlayState::Stopped => beat,
-            PlayState::Playing | PlayState::Recording => {
+            PlayState::Playing => {
                 let at = view.seconds_at(beat);
                 view.beat_at_seconds(at + Seconds::new(FRAME_TOLERANCE / self.rate.get()))
             }
