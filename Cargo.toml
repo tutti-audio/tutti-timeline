@@ -12,11 +12,11 @@ repository = "https://github.com/tutti-audio/tutti-timeline"
 [workspace.dependencies]
 # The sibling repositories are git dependencies, pinned by revision, until they are on
 # crates.io. tutti-units' crates share one revision.
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "0ff6aa07ce3b47aff8c9daa6374da4c527e5d0e4", version = "0.1.0" }
-tutti-tempo = { git = "https://github.com/tutti-audio/tutti-units", rev = "0ff6aa07ce3b47aff8c9daa6374da4c527e5d0e4", version = "0.1.0" }
-tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "0ff6aa07ce3b47aff8c9daa6374da4c527e5d0e4", version = "0.1.0" }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "6dbc46f1d487a0f70e2555514f097f1fdb8f4acd", version = "0.1.0" }
+tutti-tempo = { git = "https://github.com/tutti-audio/tutti-units", rev = "6dbc46f1d487a0f70e2555514f097f1fdb8f4acd", version = "0.1.0" }
+tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "6dbc46f1d487a0f70e2555514f097f1fdb8f4acd", version = "0.1.0" }
 # The range contract every range-checked type is tested against; a test helper, never published.
-tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "0ff6aa07ce3b47aff8c9daa6374da4c527e5d0e4" }
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "6dbc46f1d487a0f70e2555514f097f1fdb8f4acd" }
 # `no_std`: the `Error` derive of the crate's error types, with core's `Error`.
 thiserror = { version = "2", default-features = false }
 
