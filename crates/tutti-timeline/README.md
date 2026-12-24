@@ -58,6 +58,12 @@ linear in frames: a run ends at a jump, at a point of the tempo map and, inside 
 every 64 frames counted from the [`Transport::roll_frame`]. A [`RunCursor`] also sees the jump
 a new snapshot makes between two blocks.
 
+## Time maps
+
+A [`TimeMap`] says where in a source a player is: piecewise linear, from beats since an origin
+(it follows the tempo) or from seconds of the tempo map (it does not) to seconds of source, with
+jumps where two segments do not meet. Feed it the figures of a run.
+
 ## Rules
 
 - A time already past is not dropped: it takes effect at once and is counted.
@@ -86,7 +92,8 @@ Not in this crate yet:
 ## `no_std`
 
 The crate is `no_std` with `alloc` and has no `unsafe` code. The `serde` feature, off by
-default, reads and writes [`At`] and [`LoopRegion`], each through its own check.
+default, reads and writes [`At`], [`LoopRegion`], [`TimeMap`] and its slopes, each through its own
+check.
 
 ## License
 
@@ -99,6 +106,7 @@ without any additional terms or conditions.
 
 [`Transport`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html
 [`Machine`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Machine.html
+[`TimeMap`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.TimeMap.html
 [`Run`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Run.html
 [`RunCursor`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.RunCursor.html
 [`Transport::runs`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.runs

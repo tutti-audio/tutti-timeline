@@ -3,7 +3,8 @@
 
 use tutti_timeline::{
     At, Command, CommandError, InvalidLoop, Jumped, Jumps, LoopRegion, LoopTooShort, Machine,
-    NotFinite, PlayState, Playback, Position, Run, RunCursor, Runs, StopMode, Transport,
+    NotFinite, PlayState, Playback, Position, Run, RunCursor, Runs, SecondsPerBeat,
+    SecondsPerSecond, Segment, StopMode, TimeMap, TimeMapError, Transport,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -28,4 +29,9 @@ fn every_public_type_is_send_and_sync() {
     assert_send_sync::<RunCursor>();
     assert_send_sync::<Runs<'static>>();
     assert_send_sync::<Transport>();
+    assert_send_sync::<SecondsPerBeat>();
+    assert_send_sync::<SecondsPerSecond>();
+    assert_send_sync::<Segment<tutti_units::Beat>>();
+    assert_send_sync::<TimeMap<tutti_units::Seconds>>();
+    assert_send_sync::<TimeMapError>();
 }

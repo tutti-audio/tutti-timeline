@@ -7,6 +7,8 @@
 //! - [`Run`]s are a span cut where the position stops moving evenly, which
 //!   [`Transport::runs`] and a [`RunCursor`] give: within one, beats and seconds are linear in
 //!   frames.
+//! - A [`TimeMap`] is a piecewise-linear map from beats or seconds since an origin to the time
+//!   in a source, for a player that warps or follows the tempo.
 //! - [`Machine`] queues [`Command`]s, each timed by an [`At`], and makes the next snapshot
 //!   when the caller reaches the frame of one. It has no thread, clock or I/O.
 //!
@@ -19,12 +21,14 @@
 //! Off by default (`default = []`). The crate is `no_std` with `alloc` and has no `unsafe`
 //! code.
 //!
-//! - `serde`: `Serialize`/`Deserialize` on [`At`] and [`LoopRegion`], each read back through
-//!   its own check.
+//! - `serde`: `Serialize`/`Deserialize` on [`At`], [`LoopRegion`], [`TimeMap`] and its slopes,
+//!   each read back through its own check.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+
+extern crate alloc;
 
 mod at;
 mod command;
@@ -32,6 +36,7 @@ mod grid;
 mod loop_region;
 mod machine;
 mod runs;
+mod time_map;
 mod transport;
 
 pub use tutti_music;
@@ -43,6 +48,7 @@ pub use command::{Command, CommandError, StopMode};
 pub use loop_region::{InvalidLoop, LoopRegion, LoopTooShort};
 pub use machine::Machine;
 pub use runs::{Run, RunCursor, Runs};
+pub use time_map::{SecondsPerBeat, SecondsPerSecond, Segment, TimeAxis, TimeMap, TimeMapError};
 pub use transport::{
     GridPosition, Jumped, Jumps, NotFinite, PlayState, Playback, Position, Transport,
 };

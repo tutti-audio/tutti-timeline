@@ -2,7 +2,8 @@
 
 use crate::common::*;
 use assert_no_alloc::assert_no_alloc;
-use tutti_timeline::{At, Command, Machine, RunCursor, Transport};
+use tutti_timeline::{At, Command, Machine, RunCursor, Segment, TimeMap, Transport};
+use tutti_units::{Beat, Seconds};
 
 #[test]
 fn no_query_allocates() {
@@ -24,6 +25,13 @@ fn no_query_allocates() {
             .command(Command::Seek { to: beat(1.0), at }, frame(100))
             .unwrap();
     }
+    let segments = (0..100).map(|k| Segment {
+        start: length(f64::from(k)),
+        source: Seconds::new(f64::from(k % 3)),
+        slope: tutti_timeline::SecondsPerBeat::new(0.5).unwrap(),
+    });
+    let map = TimeMap::<Beat>::new(segments).unwrap();
+    let mut hint = 0;
     let mut acc = 0;
     let mut cursor = RunCursor::default();
     assert_no_alloc(|| {
@@ -55,6 +63,10 @@ fn no_query_allocates() {
                     .chain(cursor.runs(transport, block))
                 {
                     acc += run.beat_at(at).get().abs() as u64 + u64::from(run.jumped());
+                    let x = run.beat_at(at) - beat(0.0);
+                    let index = map.segment_at(x, &mut hint);
+                    let source = map.segments()[index].source_at(x) + map.source_at(x);
+                    acc += source.get().abs() as u64 + u64::from(map.jumps_at(index));
                 }
                 acc += machine.deadline().map_or(0, |f| f.get());
             }

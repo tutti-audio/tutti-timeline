@@ -14,3 +14,4 @@ mod reading;
 mod runs;
 #[cfg(feature = "serde")]
 mod serde;
+mod time_map;
