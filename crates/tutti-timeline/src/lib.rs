@@ -2,8 +2,8 @@
 //! changes it on exact frames.
 //!
 //! - [`Transport`] is a snapshot: the tempo map, meter map, rate, [`Playback`], loop and
-//!   [`Jumps`] count. It reads the [`Position`] at any frame, the next frame of a beat or a
-//!   grid line, and the jumps of a span, without allocating.
+//!   [`Jumps`] count. It reads the [`Position`] and the [`GridPosition`] at any frame, the next
+//!   frame of a beat or a grid line, and the jumps of a span, without allocating.
 //! - [`Machine`] queues [`Command`]s, each timed by an [`At`], and makes the next snapshot
 //!   when the caller reaches the frame of one. It has no thread, clock or I/O.
 //!
@@ -38,7 +38,9 @@ pub use at::At;
 pub use command::{Command, CommandError, StopMode};
 pub use loop_region::{InvalidLoop, LoopRegion, LoopTooShort};
 pub use machine::Machine;
-pub use transport::{Jumped, Jumps, NotFinite, PlayState, Playback, Position, Transport};
+pub use transport::{
+    GridPosition, Jumped, Jumps, NotFinite, PlayState, Playback, Position, Transport,
+};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

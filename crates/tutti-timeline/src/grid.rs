@@ -27,3 +27,24 @@ pub(crate) fn line_after(meter: &MeterMap, grid: BeatDuration, beat: Beat) -> Be
         _ => line,
     }
 }
+
+/// Returns the last line at or before `beat` of the grid [`line_after`] steps through, and its
+/// index: the lines from the one on the first meter change, which is line 0, up to it.
+///
+/// The work is one pass over the meter changes before `beat`.
+pub(crate) fn line_at_or_before(meter: &MeterMap, grid: BeatDuration, beat: Beat) -> (Beat, i64) {
+    let changes = meter.changes();
+    let beat = beat + BeatDuration::new(LINE_TOLERANCE);
+    let in_force = changes
+        .partition_point(|c| c.beat <= beat)
+        .saturating_sub(1);
+    let origin = changes[in_force].beat;
+    // The lines of each span before this one: its change, and every `grid` short of the next.
+    let before: i64 = changes[..=in_force]
+        .windows(2)
+        .map(|span| libm::ceil((span[1].beat - span[0].beat) / grid - LINE_TOLERANCE / grid.get()))
+        .map(|lines| lines as i64)
+        .sum();
+    let steps = libm::floor((beat - origin) / grid);
+    (origin + grid * steps, before.saturating_add(steps as i64))
+}
