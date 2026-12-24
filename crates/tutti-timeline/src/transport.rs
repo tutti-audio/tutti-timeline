@@ -184,11 +184,13 @@ pub struct Transport {
     jumps: Jumps,
     /// The frame of the last jump that made this snapshot.
     jumped_at: Option<Frame>,
+    /// The frame it last started to play from stopped.
+    rolled_at: Option<Frame>,
 }
 
 /// The laps of a loop, in frames after the frame playback counts from.
-#[derive(Clone, Copy)]
-struct Laps {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Laps {
     /// To the first wrap.
     first: f64,
     /// Of each lap after it.
@@ -197,12 +199,17 @@ struct Laps {
 
 impl Laps {
     /// The offset of the k-th wrap, `k` from 1.
-    fn wrap(self, k: u64) -> u64 {
+    pub(crate) fn wrap(self, k: u64) -> u64 {
         frames_up_to(self.first + (k - 1) as f64 * self.length)
     }
 
+    /// The offset of the first frame of lap `k`, `k` from 1, with its fraction.
+    pub(crate) fn start(self, k: u64) -> f64 {
+        self.first + (k - 1) as f64 * self.length
+    }
+
     /// How many wraps are at or before the offset `u`.
-    fn wraps(self, u: u64) -> u64 {
+    pub(crate) fn wraps(self, u: u64) -> u64 {
         if u < self.wrap(1) {
             return 0;
         }
@@ -229,11 +236,11 @@ fn frames_up_to(frames: f64) -> u64 {
 }
 
 /// A playing position: the frame it counts from, the beat there, and the loop it may wrap in.
-#[derive(Clone, Copy)]
-struct Anchor {
-    since: Frame,
-    from: Beat,
-    region: Option<LoopRegion>,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Anchor {
+    pub(crate) since: Frame,
+    pub(crate) from: Beat,
+    pub(crate) region: Option<LoopRegion>,
 }
 
 /// The grid a stopped transport counts on: the song laid on the engine's clock from frame 0,
@@ -260,11 +267,12 @@ impl Transport {
             loop_region: None,
             jumps: Jumps::default(),
             jumped_at: None,
+            rolled_at: None,
         }
     }
 
     /// Returns this transport with `playback` in place of what it was doing, without counting a
-    /// jump.
+    /// jump. A playing one has its [`roll_frame`](Self::roll_frame) on its `since`.
     ///
     /// # Errors
     ///
@@ -275,6 +283,10 @@ impl Transport {
             return Err(NotFinite(beat));
         }
         self.playback = playback;
+        self.rolled_at = match playback {
+            Playback::Stopped { .. } => None,
+            Playback::Playing { since, .. } => Some(since),
+        };
         Ok(self)
     }
 
@@ -338,6 +350,17 @@ impl Transport {
     #[must_use]
     pub fn playback(&self) -> Playback {
         self.playback
+    }
+
+    /// Returns the frame on which the transport started to play from stopped, or `None` while
+    /// it is stopped.
+    ///
+    /// Unlike `since` of [`Playback::Playing`], a seek, a loop edit, a tempo change and a wrap
+    /// leave it where it is, so what is counted from it (the grid of [`runs`](Self::runs) in a
+    /// tempo ramp) does not depend on what happened since.
+    #[must_use]
+    pub fn roll_frame(&self) -> Option<Frame> {
+        self.rolled_at
     }
 
     /// Returns the loop, if one is set.
@@ -640,7 +663,22 @@ impl Transport {
         } else if matches!(playback, Playback::Playing { .. }) {
             self.jumped_at = None;
         }
+        self.rolled_at = match (self.playback, playback) {
+            (_, Playback::Stopped { .. }) => None,
+            (Playback::Playing { .. }, Playback::Playing { .. }) => self.rolled_at,
+            (Playback::Stopped { .. }, Playback::Playing { .. }) => Some(now),
+        };
         self.playback = playback;
+    }
+
+    /// The frame of the seek that made this snapshot, if it is inside one.
+    pub(crate) fn jumped_at(&self) -> Option<Frame> {
+        self.jumped_at
+    }
+
+    /// The count of jumps before anything this snapshot plays, `wraps` wraps later.
+    pub(crate) fn jumps_after(&self, wraps: u64) -> Jumps {
+        self.jumps.after(wraps)
     }
 
     /// Replaces the loop, which the caller has checked.
@@ -653,14 +691,14 @@ impl Transport {
         self.tempo = tempo;
     }
 
-    fn stopped_beat(&self) -> Beat {
+    pub(crate) fn stopped_beat(&self) -> Beat {
         match self.playback {
             Playback::Stopped { beat } => beat,
             Playback::Playing { from, .. } => from,
         }
     }
 
-    fn anchor(&self) -> Option<Anchor> {
+    pub(crate) fn anchor(&self) -> Option<Anchor> {
         match self.playback {
             Playback::Stopped { .. } => None,
             Playback::Playing { since, from, .. } => Some(Anchor {
@@ -677,7 +715,7 @@ impl Transport {
     }
 
     /// The laps `anchor` wraps in; `None` without a loop, or from at or after its end.
-    fn laps(&self, view: &mut TempoView<'_>, anchor: Anchor) -> Option<Laps> {
+    pub(crate) fn laps(&self, view: &mut TempoView<'_>, anchor: Anchor) -> Option<Laps> {
         let region = anchor.region?;
         let first = self.frames(view, anchor.from, region.end());
         (first > FRAME_TOLERANCE).then(|| Laps {
@@ -692,11 +730,15 @@ impl Transport {
         let wraps = laps.map_or(0, |l| l.wraps(libm::floor(u).max(0.0) as u64));
         let (origin, offset) = match (laps, anchor.region) {
             (Some(laps), Some(region)) if wraps > 0 => {
-                let lap = laps.first + (wraps - 1) as f64 * laps.length;
-                (region.start(), (u - lap).max(0.0))
+                (region.start(), (u - laps.start(wraps)).max(0.0))
             }
             _ => (anchor.from, u),
         };
+        self.beat_from(view, origin, offset)
+    }
+
+    /// The beat `offset` frames after the frame that is on `origin`, without wrapping.
+    pub(crate) fn beat_from(&self, view: &mut TempoView<'_>, origin: Beat, offset: f64) -> Beat {
         if offset.abs() <= FRAME_TOLERANCE {
             return origin;
         }
@@ -705,7 +747,7 @@ impl Transport {
     }
 
     /// The first frame at or after `from_frame` at which `anchor` reaches `beat`.
-    fn reaches(
+    pub(crate) fn reaches(
         &self,
         view: &mut TempoView<'_>,
         anchor: Anchor,

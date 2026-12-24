@@ -4,6 +4,9 @@
 //! - [`Transport`] is a snapshot: the tempo map, meter map, rate, [`Playback`], loop and
 //!   [`Jumps`] count. It reads the [`Position`] and the [`GridPosition`] at any frame, the next
 //!   frame of a beat or a grid line, and the jumps of a span, without allocating.
+//! - [`Run`]s are a span cut where the position stops moving evenly, which
+//!   [`Transport::runs`] and a [`RunCursor`] give: within one, beats and seconds are linear in
+//!   frames.
 //! - [`Machine`] queues [`Command`]s, each timed by an [`At`], and makes the next snapshot
 //!   when the caller reaches the frame of one. It has no thread, clock or I/O.
 //!
@@ -28,6 +31,7 @@ mod command;
 mod grid;
 mod loop_region;
 mod machine;
+mod runs;
 mod transport;
 
 pub use tutti_music;
@@ -38,6 +42,7 @@ pub use at::At;
 pub use command::{Command, CommandError, StopMode};
 pub use loop_region::{InvalidLoop, LoopRegion, LoopTooShort};
 pub use machine::Machine;
+pub use runs::{Run, RunCursor, Runs};
 pub use transport::{
     GridPosition, Jumped, Jumps, NotFinite, PlayState, Playback, Position, Transport,
 };

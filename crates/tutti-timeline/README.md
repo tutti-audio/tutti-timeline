@@ -50,10 +50,20 @@ assert_eq!(
 # Ok::<(), tutti_timeline::CommandError>(())
 ```
 
+## Runs
+
+A player that reads by position does not ask for the position of every frame.
+[`Transport::runs`] cuts a span into [`Run`]s, within each of which beats and seconds are
+linear in frames: a run ends at a jump, at a point of the tempo map and, inside a tempo ramp,
+every 64 frames counted from the [`Transport::roll_frame`]. A [`RunCursor`] also sees the jump
+a new snapshot makes between two blocks.
+
 ## Rules
 
 - A time already past is not dropped: it takes effect at once and is counted.
 - The position is continuous except at a seek or a loop wrap, and [`Jumps`] counts both.
+- In a ramp a run's beat is within a frame of the tempo integral for any ramp between 60 and
+  240 BPM lasting 0.1 s or more, at 16 kHz or higher.
 - A loop may not be shorter than the largest block, so a block has at most one wrap. A lap
   keeps its fraction of a frame, so laps do not drift.
 - A stopped transport counts its grid on the engine's clock from frame 0, which is what
@@ -89,6 +99,10 @@ without any additional terms or conditions.
 
 [`Transport`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html
 [`Machine`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Machine.html
+[`Run`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Run.html
+[`RunCursor`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.RunCursor.html
+[`Transport::runs`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.runs
+[`Transport::roll_frame`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.roll_frame
 [`At`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/enum.At.html
 [`Jumps`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Jumps.html
 [`LoopRegion`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.LoopRegion.html

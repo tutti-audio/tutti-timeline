@@ -2,7 +2,7 @@
 
 use crate::common::*;
 use assert_no_alloc::assert_no_alloc;
-use tutti_timeline::{At, Command, Machine, Transport};
+use tutti_timeline::{At, Command, Machine, RunCursor, Transport};
 
 #[test]
 fn no_query_allocates() {
@@ -25,6 +25,7 @@ fn no_query_allocates() {
             .unwrap();
     }
     let mut acc = 0;
+    let mut cursor = RunCursor::default();
     assert_no_alloc(|| {
         for transport in [&looped, &still] {
             for step in 0..4_000 {
@@ -48,6 +49,13 @@ fn no_query_allocates() {
                     .frames_per_beat_at(at)
                     .map_or(0, |f| f.get() as u64);
                 acc += transport.playback().eq(&looped.playback()) as u64;
+                let block = at..frame(step * 977 + 512);
+                for run in transport
+                    .runs(block.clone())
+                    .chain(cursor.runs(transport, block))
+                {
+                    acc += run.beat_at(at).get().abs() as u64 + u64::from(run.jumped());
+                }
                 acc += machine.deadline().map_or(0, |f| f.get());
             }
         }
