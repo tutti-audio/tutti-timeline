@@ -1,7 +1,7 @@
 use crate::at::At;
 use crate::command::{Command, CommandError, StopMode};
 use crate::loop_region::LoopTooShort;
-use crate::transport::{Playback, Transport};
+use crate::transport::{PendingJump, Playback, Transport};
 use arrayvec::ArrayVec;
 use tutti_units::{Beat, Frame};
 
@@ -27,8 +27,9 @@ struct Due {
 ///
 /// It has no thread, clock or I/O: the caller says which frame it is. Call
 /// [`command`](Self::command) to queue a change, [`deadline`](Self::deadline) for the frame of
-/// the next one, and [`advance`](Self::advance) on reaching it; publish the snapshot `advance`
-/// returns.
+/// the next one, and [`advance`](Self::advance) on reaching it; publish the snapshot either of
+/// them returns. A queued start or seek changes the snapshot before it applies
+/// ([`Transport::pending_jump`]).
 ///
 /// `now` is the first frame not yet rendered. It must not go backwards; an earlier one is read
 /// as the frame of the last change.
@@ -80,11 +81,13 @@ impl Machine {
 
     /// Creates a machine at `transport`, with nothing pending.
     #[must_use]
-    pub fn new(transport: Transport) -> Self {
+    pub fn new(mut transport: Transport) -> Self {
         let (clock, play_start) = match transport.playback() {
             Playback::Stopped { beat } => (Frame::ZERO, beat),
             Playback::Playing { since, from, .. } => (since, from),
         };
+        // A new machine has nothing queued.
+        transport.set_pending_jump(None);
         Self {
             transport,
             pending: ArrayVec::new(),
@@ -113,7 +116,9 @@ impl Machine {
         self.late
     }
 
-    /// Queues `command`, given at `now`. Nothing changes until [`advance`](Self::advance).
+    /// Queues `command`, given at `now`, and returns the new snapshot if that changed it.
+    /// Where the transport is changes only at [`advance`](Self::advance); what this changes
+    /// is [`Transport::pending_jump`].
     ///
     /// A loop is checked against the tempo map in force and every pending one, and a tempo map
     /// against the loop in force and every pending one, so that a queued command cannot fail
@@ -123,7 +128,11 @@ impl Machine {
     ///
     /// A [`CommandError`], which gives the command back: the queue is full, a figure is not
     /// one, a play is timed at a beat, or a loop would be shorter than the largest block.
-    pub fn command(&mut self, command: Command, now: Frame) -> Result<(), CommandError> {
+    pub fn command(
+        &mut self,
+        command: Command,
+        now: Frame,
+    ) -> Result<Option<&Transport>, CommandError> {
         let at = command.at();
         let seek_is_valid = !matches!(&command, Command::Seek { to, .. } if !to.get().is_finite());
         if !at.is_valid() || !seek_is_valid {
@@ -144,7 +153,8 @@ impl Machine {
         let from = now.max(self.clock);
         self.pending
             .try_push(Pending { command, from })
-            .map_err(|full| CommandError::Full(full.element().command))
+            .map_err(|full| CommandError::Full(full.element().command))?;
+        Ok(self.restate().then_some(&self.transport))
     }
 
     /// Returns the frame of the next pending command, or `None` when nothing is pending that
@@ -160,13 +170,14 @@ impl Machine {
     }
 
     /// Applies every command due at or before `now`, on `now`, and returns the new snapshot if
-    /// one of them changed it.
+    /// that changed it.
     ///
     /// A change can make another command due on `now`, such as a beat the change moves the
     /// position to; it applies in the same call, so [`deadline`](Self::deadline) is past `now`
     /// or `None` afterwards.
     pub fn advance(&mut self, now: Frame) -> Option<&Transport> {
         let now = now.max(self.clock);
+        let queued = self.pending.len();
         let mut changed = false;
         // Each pass that goes on has applied a command, so there are at most CAPACITY.
         for _ in 0..CAPACITY {
@@ -179,7 +190,84 @@ impl Machine {
                 pending.from = pending.from.max(now);
             }
         }
+        // With the queue as it was and nothing applied, what it says is as it was.
+        if changed || self.pending.len() != queued {
+            changed |= self.restate();
+        }
         changed.then_some(&self.transport)
+    }
+
+    /// States the earliest queued start or seek in the snapshot, and says whether that
+    /// changed it.
+    fn restate(&mut self) -> bool {
+        let next = self.next_jump();
+        let changed = next != self.transport.pending_jump();
+        self.transport.set_pending_jump(next);
+        changed
+    }
+
+    /// The first queued command that will start playback or seek, in the order they apply.
+    fn next_jump(&self) -> Option<PendingJump> {
+        // As `apply_due` orders what is due together: by the frame named, then as given.
+        let mut queue: ArrayVec<(Frame, usize, Frame), CAPACITY> = self
+            .pending
+            .iter()
+            .enumerate()
+            .filter_map(|(index, p)| {
+                let due = self.due(p)?;
+                let on = due.frame.max(p.from);
+                let order = match p.command.at() {
+                    At::NextBlock => on,
+                    _ => due.frame,
+                };
+                Some((order, index, on))
+            })
+            .collect();
+        queue.sort_unstable();
+
+        // Where the position is left by the stops before it: `None` while playing.
+        let mut stopped = match self.transport.playback() {
+            Playback::Stopped { beat } => Some(beat),
+            Playback::Playing { .. } => None,
+        };
+        for &(_, index, frame) in &queue {
+            match self.pending[index].command {
+                Command::Play { .. } => {
+                    if let Some(beat) = stopped {
+                        return Some(PendingJump {
+                            beat,
+                            frame: Some(frame),
+                        });
+                    }
+                }
+                Command::Seek { to, .. } => {
+                    return Some(PendingJump {
+                        beat: to,
+                        frame: Some(frame),
+                    });
+                }
+                Command::Stop { mode, .. } => {
+                    stopped = Some(match mode {
+                        StopMode::Stop => Beat::ZERO,
+                        StopMode::Pause => {
+                            stopped.unwrap_or_else(|| self.transport.position_at(frame).beat)
+                        }
+                        StopMode::ReturnToStart => self.play_start,
+                    });
+                }
+                Command::Loop { .. } | Command::Tempo { .. } => {}
+            }
+        }
+        // What has no frame yet.
+        self.pending
+            .iter()
+            .filter(|p| self.due(p).is_none())
+            .find_map(|p| match p.command {
+                Command::Seek { to, .. } => Some(to),
+                Command::Play { .. } => stopped,
+                _ => None,
+            })
+            .map(|beat| PendingJump { beat, frame: None })
     }
 
     /// Applies the commands due under the snapshot in force, and says whether it changed.

@@ -2,7 +2,9 @@
 
 use crate::common::*;
 use assert_no_alloc::assert_no_alloc;
-use tutti_timeline::{At, Command, Machine, RunCursor, Segment, TimeMap, Transport};
+use tutti_timeline::{
+    At, Command, Locate, Machine, RunCursor, Segment, StopMode, TimeMap, Transport,
+};
 use tutti_units::{Beat, Seconds};
 
 #[test]
@@ -33,6 +35,8 @@ fn no_query_allocates() {
     let map = TimeMap::<Beat>::new(segments).unwrap();
     let mut hint = 0;
     let mut acc = 0;
+    let mut driven = Machine::new(looped.clone());
+    let mut locate = Locate::new(driven.transport().locates(), beat(0.0), 4, frame(0), None);
     let mut cursor = RunCursor::default();
     assert_no_alloc(|| {
         for transport in [&looped, &still] {
@@ -70,6 +74,27 @@ fn no_query_allocates() {
                 }
                 acc += machine.deadline().map_or(0, |f| f.get());
             }
+        }
+    });
+    assert_no_alloc(|| {
+        for block in 1..2_000 {
+            let now = frame(block * 64);
+            let at = At::Frame(frame(block * 64 + 32));
+            let commands = [
+                Command::Stop {
+                    at,
+                    mode: StopMode::Pause,
+                },
+                Command::Seek { to: beat(1.0), at },
+                Command::Play { at },
+            ];
+            for command in commands {
+                acc += u64::from(driven.command(command, now).unwrap().is_some());
+            }
+            acc += u64::from(driven.advance(frame(block * 64 + 32)).is_some());
+            let count = driven.transport().locates();
+            locate.report((block % 4) as usize, Some(count)).unwrap();
+            acc += u64::from(locate.poll(now).is_some());
         }
     });
     assert!(acc > 0, "the calls ran");

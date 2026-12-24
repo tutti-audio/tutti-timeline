@@ -10,7 +10,10 @@
 //! - A [`TimeMap`] is a piecewise-linear map from beats or seconds since an origin to the time
 //!   in a source, for a player that warps or follows the tempo.
 //! - [`Machine`] queues [`Command`]s, each timed by an [`At`], and makes the next snapshot
-//!   when the caller reaches the frame of one. It has no thread, clock or I/O.
+//!   when the caller reaches the frame of one. It has no thread, clock or I/O. A snapshot
+//!   states the queued start or seek ([`PendingJump`]) and counts the [`Locates`].
+//! - A [`Locate`] gathers which players are prepared for a new position, and says when to
+//!   roll.
 //!
 //! Frames are the engine's: [`Frame`](tutti_units::Frame) counts what has been rendered, at the
 //! snapshot's rate. Beats become frames through [`tutti_tempo`]'s map, and bars are
@@ -33,6 +36,7 @@ extern crate alloc;
 mod at;
 mod command;
 mod grid;
+mod locate;
 mod loop_region;
 mod machine;
 mod runs;
@@ -45,12 +49,14 @@ pub use tutti_units;
 
 pub use at::At;
 pub use command::{Command, CommandError, StopMode};
+pub use locate::{Locate, NoSuchClip, Roll};
 pub use loop_region::{InvalidLoop, LoopRegion, LoopTooShort};
 pub use machine::Machine;
 pub use runs::{Run, RunCursor, Runs};
 pub use time_map::{SecondsPerBeat, SecondsPerSecond, Segment, TimeAxis, TimeMap, TimeMapError};
 pub use transport::{
-    GridPosition, Jumped, Jumps, NotFinite, PlayState, Playback, Position, Transport,
+    GridPosition, Jumped, Jumps, Locates, NotFinite, PendingJump, PlayState, Playback, Position,
+    Transport,
 };
 
 #[cfg(doctest)]

@@ -64,6 +64,39 @@ impl Jumps {
     }
 }
 
+/// A count of the times the position was moved on purpose: each seek and each stop that moves
+/// the position adds one. A loop wrap does not.
+///
+/// A player that prepares for the position before playback rolls reports the count it is
+/// prepared for; an older one means the position has moved since.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Locates(u64);
+
+impl Locates {
+    /// Creates a count of `locates`.
+    #[must_use]
+    pub const fn new(locates: u64) -> Self {
+        Self(locates)
+    }
+
+    /// Returns the count.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// A start or a seek that is queued and has not taken effect, as
+/// [`Transport::pending_jump`] states it, so that a player can prepare for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PendingJump {
+    /// The beat the position will be on.
+    pub beat: Beat,
+    /// The frame it takes effect on, or `None` while it has none: a time named as a beat
+    /// that playback does not reach yet.
+    pub frame: Option<Frame>,
+}
+
 /// The reading of a transport at one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Position {
@@ -186,6 +219,8 @@ pub struct Transport {
     jumped_at: Option<Frame>,
     /// The frame it last started to play from stopped.
     rolled_at: Option<Frame>,
+    locates: Locates,
+    pending: Option<PendingJump>,
 }
 
 /// The laps of a loop, in frames after the frame playback counts from.
@@ -268,6 +303,8 @@ impl Transport {
             jumps: Jumps::default(),
             jumped_at: None,
             rolled_at: None,
+            locates: Locates::default(),
+            pending: None,
         }
     }
 
@@ -361,6 +398,29 @@ impl Transport {
     #[must_use]
     pub fn roll_frame(&self) -> Option<Frame> {
         self.rolled_at
+    }
+
+    /// Returns how often the position has been moved on purpose.
+    #[must_use]
+    pub fn locates(&self) -> Locates {
+        self.locates
+    }
+
+    /// Returns the earliest queued start or seek, or `None` when the [`Machine`](crate::Machine)
+    /// that made this snapshot has none.
+    ///
+    /// It is the first, in the order they will apply, of the queued
+    /// [`Play`](crate::Command::Play)s that would start a stopped transport and
+    /// [`Seek`](crate::Command::Seek)s. One with no frame yet comes after every one that has
+    /// one. It is what the queue says under this snapshot: a command applied before it (a
+    /// tempo change) can move it, and the snapshot that command makes says where to.
+    #[must_use]
+    pub fn pending_jump(&self) -> Option<PendingJump> {
+        self.pending
+    }
+
+    pub(crate) fn set_pending_jump(&mut self, pending: Option<PendingJump>) {
+        self.pending = pending;
     }
 
     /// Returns the loop, if one is set.
@@ -658,6 +718,8 @@ impl Transport {
         let jumps = self.position_at(now).jumps;
         let wrapped = self.jumps_between(now, Frame::new(now.get().saturating_add(1)));
         self.jumps = jumps.after(u64::from(jump));
+        // It wraps: only equality is read.
+        self.locates = Locates(self.locates.0.wrapping_add(u64::from(jump)));
         if jump || wrapped.total() > 0 {
             self.jumped_at = Some(now);
         } else if matches!(playback, Playback::Playing { .. }) {

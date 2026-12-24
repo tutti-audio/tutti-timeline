@@ -64,6 +64,15 @@ A [`TimeMap`] says where in a source a player is: piecewise linear, from beats s
 (it follows the tempo) or from seconds of the tempo map (it does not) to seconds of source, with
 jumps where two segments do not meet. Feed it the figures of a run.
 
+## Locate, then roll
+
+A queued start or seek is stated in the snapshot before it applies
+([`Transport::pending_jump`]), so a player can get ready for it; `Machine::command` returns the
+new snapshot when that changes. A seek, and a stop that moves the position, also count up
+[`Transport::locates`]. A [`Locate`] is the waiting: each player reports the count it is
+prepared for, and it says to roll when all have or a bound has passed. It takes the frame it is
+asked on and has no clock.
+
 ## Rules
 
 - A time already past is not dropped: it takes effect at once and is counted.
@@ -107,6 +116,9 @@ without any additional terms or conditions.
 [`Transport`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html
 [`Machine`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Machine.html
 [`TimeMap`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.TimeMap.html
+[`Locate`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Locate.html
+[`Transport::pending_jump`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.pending_jump
+[`Transport::locates`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.locates
 [`Run`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Run.html
 [`RunCursor`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.RunCursor.html
 [`Transport::runs`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.runs
