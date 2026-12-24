@@ -11,6 +11,8 @@ One crate, [`tutti-timeline`](crates/tutti-timeline), `no_std` with `alloc`; its
 [README](crates/tutti-timeline/README.md) has a worked example and lists what is not there
 yet.
 
+It builds for `thumbv7em-none-eabihf`, a target with no 64-bit atomics and no std, with its features and without them. CI checks it.
+
 ## What belongs here
 
 The playback state as plain values and the sans-IO machine that makes the next one: no thread,

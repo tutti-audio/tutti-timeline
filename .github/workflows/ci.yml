@@ -26,6 +26,12 @@ jobs:
       # The crate is no_std: build it for a target with no std (alloc comes with it).
       - run: cargo build -p tutti-timeline --no-default-features --target x86_64-unknown-none --locked
       - run: cargo build -p tutti-timeline --all-features --target x86_64-unknown-none --locked
+      # A target with no 64-bit atomics and no std: each crate builds for it alone, with no features and with all.
+      - run: |
+          for crate in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish != []) | .name'); do
+            cargo build -p "$crate" --no-default-features --target thumbv7em-none-eabihf --locked
+            cargo build -p "$crate" --all-features --target thumbv7em-none-eabihf --locked
+          done
 
   # `cfg(docsrs)` is how docs.rs builds the docs: it needs nightly (`feature(doc_cfg)`).
   docsrs:
