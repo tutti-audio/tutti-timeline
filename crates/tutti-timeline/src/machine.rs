@@ -42,8 +42,8 @@ struct Due {
 /// ([`late_commands`](Self::late_commands)). [`At::NextBlock`] is never late.
 ///
 /// A time is resolved against the snapshot in force, and again after each change: a tempo
-/// change moves the frame of a pending beat or grid line, and a meter change that of a grid
-/// line. A beat that the transport has not
+/// change moves the frame of a pending beat, grid line or bar line, and a meter change that of
+/// a grid line or bar line. A beat that the transport has not
 /// reached waits, also while stopped or while a loop keeps playback from it; one already
 /// behind is late. Commands due on the same frame apply in the order given.
 ///
@@ -53,14 +53,13 @@ struct Due {
 /// use tutti_music::MeterMap;
 /// use tutti_tempo::TempoMap;
 /// use tutti_timeline::{At, Command, Machine, Transport};
-/// use tutti_units::{Beat, BeatDuration, Bpm, Frame, SampleRate, Samples};
+/// use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 ///
 /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
 /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
 /// let mut machine = Machine::new(transport);
 ///
-/// let bar = BeatDuration::new(4.0);
-/// machine.command(Command::Play { at: At::NextGrid(bar) }, Frame::new(1_000))?;
+/// machine.command(Command::Play { at: At::NextBar }, Frame::new(1_000))?;
 /// assert_eq!(machine.deadline(), Some(Frame::new(96_000)));
 /// let playing = machine.advance(Frame::new(96_000)).unwrap();
 /// assert_eq!(playing.position_at(Frame::new(120_000)).beat, Beat::new(1.0));
@@ -317,6 +316,7 @@ impl Machine {
             At::Frame(frame) => Some(on(frame)),
             At::NextBlock => Some(on(from)),
             At::NextGrid(grid) => self.transport.next_grid_frame(grid, from).map(on),
+            At::NextBar => self.transport.next_bar_frame(from).map(on),
             At::Beat(beat) => {
                 if matches!(self.transport.playback(), Playback::Stopped { .. }) {
                     return None;

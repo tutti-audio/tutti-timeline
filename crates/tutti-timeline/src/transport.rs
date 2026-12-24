@@ -1,5 +1,5 @@
 use crate::at::is_grid;
-use crate::grid::{LINE_TOLERANCE, line_after, line_at_or_before};
+use crate::grid::{LINE_TOLERANCE, bar_line_after, line_after, line_at_or_before};
 use crate::loop_region::{LoopRegion, LoopTooShort};
 use tutti_music::{BarPosition, MeterMap};
 use tutti_tempo::{FRAME_TOLERANCE, TempoMap, TempoView, first_frame_at_or_after};
@@ -87,8 +87,8 @@ impl Locates {
 pub struct PendingJump {
     /// The beat the position will be on.
     pub beat: Beat,
-    /// The frame it takes effect on, or `None` while it has none: a time named as a beat
-    /// that playback does not reach yet.
+    /// The frame it takes effect on, or `None` while it has none: a beat, a grid line or a
+    /// bar line that playback does not reach.
     pub frame: Option<Frame>,
 }
 
@@ -481,7 +481,8 @@ impl Transport {
     ///
     /// The multiples are counted from the meter change in force, and each change is one of them,
     /// so a grid as long as a bar is the bar lines for as long as that signature is in force.
-    /// The length is in beats: a change of signature does not change it.
+    /// The length is in beats: a change of signature does not change it. The bar lines of any
+    /// meter map are [`next_bar_frame`](Self::next_bar_frame)'s.
     ///
     /// A stopped transport has no moving position, so its grid is the song laid on the engine's
     /// clock: beat 0 on frame 0, by the tempo map, without the loop. A quantized start from
@@ -498,6 +499,52 @@ impl Transport {
         let anchor = self.anchor().unwrap_or(FREE);
         self.next_line(&mut view, anchor, grid, from_frame)
             .map(|(frame, _)| frame)
+    }
+
+    /// Returns the first frame at or after `from_frame` on which a bar line of the meter map
+    /// falls, as [`At::NextBar`](crate::At::NextBar) is timed; see it for the lines, and for
+    /// what a loop and a stopped transport do to them.
+    ///
+    /// `None` when no bar line is ever reached: a loop with none inside it, once the lines
+    /// before it have passed.
+    ///
+    /// The work is bounded by the number of meter changes; nothing allocates.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_music::MeterMap;
+    /// use tutti_tempo::TempoMap;
+    /// use tutti_timeline::Transport;
+    /// use tutti_units::{Bpm, Frame, SampleRate, Samples};
+    ///
+    /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// let max_block = Samples::new(512);
+    /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, max_block);
+    ///
+    /// // A bar of 4/4 is 96 000 frames.
+    /// assert_eq!(transport.next_bar_frame(Frame::new(96_000)), Some(Frame::new(96_000)));
+    /// assert_eq!(transport.next_bar_frame(Frame::new(96_001)), Some(Frame::new(192_000)));
+    /// ```
+    #[must_use]
+    pub fn next_bar_frame(&self, from_frame: Frame) -> Option<Frame> {
+        let mut view = self.tempo.view(self.rate);
+        let anchor = self.anchor().unwrap_or(FREE);
+        let here = self.beat_before(&mut view, anchor, from_frame);
+        let lap = anchor
+            .region
+            .map(|region| region.start() - BeatDuration::new(LINE_TOLERANCE));
+        // From here and from the start of the next lap: the line found, and the one after it
+        // should the first be behind.
+        [Some(here), lap]
+            .into_iter()
+            .flatten()
+            .flat_map(|beat| {
+                let first = self.meter.next_bar_line(beat);
+                [first, bar_line_after(&self.meter, first)]
+            })
+            .filter_map(|line| self.reaches(&mut view, anchor, line, from_frame))
+            .min()
     }
 
     /// Returns where the song's `beat` is on the grid of `grid`: the line in force and how far
@@ -628,10 +675,7 @@ impl Transport {
         grid: BeatDuration,
         from_frame: Frame,
     ) -> Option<(Frame, Beat)> {
-        // A line is reached at or after `from_frame` when it is past the frame before it.
-        let before =
-            from_frame.get().saturating_sub(anchor.since.get()) as f64 - 1.0 + FRAME_TOLERANCE;
-        let beat = self.beat_at(view, anchor, before);
+        let beat = self.beat_before(view, anchor, from_frame);
         let first = line_after(&self.meter, grid, beat);
         // The next line in this lap, the one after it should rounding put the first behind,
         // and the first line of the next lap.
@@ -648,6 +692,14 @@ impl Transport {
             .flatten()
             .filter_map(|line| Some((self.reaches(view, anchor, line, from_frame)?, line)))
             .min_by_key(|(frame, _)| *frame)
+    }
+
+    /// The beat that a line has to be past to be reached at or after `from_frame`: that of the
+    /// frame before it.
+    fn beat_before(&self, view: &mut TempoView<'_>, anchor: Anchor, from_frame: Frame) -> Beat {
+        let before =
+            from_frame.get().saturating_sub(anchor.since.get()) as f64 - 1.0 + FRAME_TOLERANCE;
+        self.beat_at(view, anchor, before)
     }
 
     /// Returns the frames in `from..to` at which the position jumps: the frame of the seek that

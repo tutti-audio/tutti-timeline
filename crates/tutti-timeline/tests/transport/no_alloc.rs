@@ -18,6 +18,7 @@ fn no_query_allocates() {
     for at in [
         At::Beat(beat(9.0)),
         At::NextGrid(length(4.0)),
+        At::NextBar,
         At::NextBlock,
     ] {
         machine
@@ -62,6 +63,7 @@ fn no_query_allocates() {
                 acc += transport
                     .next_grid_frame(length(0.25), at)
                     .map_or(0, |f| f.get());
+                acc += transport.next_bar_frame(at).map_or(0, |f| f.get());
                 acc += transport
                     .grid_position_at(length(0.25), at)
                     .map_or(0, |p| p.index.unsigned_abs());

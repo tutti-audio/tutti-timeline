@@ -28,8 +28,7 @@ let mut machine = Machine::new(transport);
 
 // The first frame not yet rendered.
 let now = Frame::new(1_000);
-let bar = BeatDuration::new(4.0);
-machine.command(Command::Play { at: At::NextGrid(bar) }, now)?;
+machine.command(Command::Play { at: At::NextBar }, now)?;
 
 // Cut the block at the deadline and advance there.
 let start = machine.deadline().unwrap();
@@ -83,12 +82,14 @@ asked on and has no clock.
   keeps its fraction of a frame, so laps do not drift.
 - A stopped transport counts its grid on the engine's clock from frame 0, which is what
   "start on the next bar" means before anything plays.
+- `At::NextBar` follows the bar lines of the meter map in force; `At::NextGrid` a length in
+  beats, which a change of signature does not change.
 - A grid's lines are counted from the meter change in force, and each change is a line.
   `Transport::grid_position_of` reads the line in force at a beat and how far past it the beat
   is, and `Transport::grid_position_at` does so at a frame.
 - A change of meter map (`Command::Meter`) does not move the position. Bars are numbered by the
-  new map from beat 0, and a command queued for a grid line takes the first line of the new map
-  from the frame of the change.
+  new map from beat 0, and a command queued for a bar or grid line takes the first line of the
+  new map from the frame of the change.
 
 ## Later
 

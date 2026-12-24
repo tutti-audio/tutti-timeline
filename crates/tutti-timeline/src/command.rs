@@ -72,18 +72,17 @@ pub enum Command {
     ///
     /// # Queued commands
     ///
-    /// A command timed by [`At::NextGrid`] takes the lines of the new map from the frame this
-    /// takes effect on: it is due on the first of them at or after that frame, earlier or later
-    /// than it was. A line the new map puts before that frame is passed over, and the command
-    /// is not late for it. The grid's length stays the one the command names, in beats: a
-    /// change of signature moves where the lines are counted from, and does not turn a bar of
-    /// the old length into one of the new.
+    /// A command timed by [`At::NextBar`] or [`At::NextGrid`] takes the lines of the new map
+    /// from the frame this takes effect on: it is due on the first of them at or after that
+    /// frame, earlier or later than it was. A line the new map puts before that frame is passed
+    /// over, and the command is not late for it. A grid keeps the length in beats its command
+    /// names; the bars of the new map are [`At::NextBar`]'s.
     ///
     /// What is due on one frame is found before any of it applies, so a command due there by a
     /// line of the old map still applies there. The commands then apply in the order given: of
     /// several meter maps the last stands, and a tempo map and a meter map do not affect each
-    /// other. A meter change timed by [`At::NextGrid`] is itself due on a line of the map it
-    /// replaces.
+    /// other. A meter change timed by [`At::NextBar`] or
+    /// [`At::NextGrid`] is itself due on a line of the map it replaces.
     ///
     /// Applying it frees the map it replaces, on the thread that calls
     /// [`Machine::advance`](crate::Machine::advance).

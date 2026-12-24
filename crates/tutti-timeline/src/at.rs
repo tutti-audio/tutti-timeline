@@ -30,10 +30,31 @@ pub enum At {
     /// A song position, resolved against the transport: it has a frame only while the
     /// transport plays, and a change of tempo or loop before it moves that frame.
     Beat(Beat),
-    /// The next multiple of this length: a quantized start, such as "the next bar". See
+    /// The next multiple of this length: a quantized start, such as "the next sixteenth". See
     /// [`Transport::next_grid_frame`](crate::Transport::next_grid_frame) for where the
-    /// multiples are counted from.
+    /// multiples are counted from. The length is in beats and a change of signature does not
+    /// change it: for bars, name [`NextBar`](Self::NextBar).
     NextGrid(BeatDuration),
+    /// The next bar line of the meter in force: "start on the next bar". The lines are those of
+    /// [`MeterMap::next_bar_line`](tutti_music::MeterMap::next_bar_line), each as long after the
+    /// one before as its signature's bar, and each change of signature one of them. They move
+    /// with a change of meter, and their frames with one of tempo or loop.
+    ///
+    /// On the frame a line is read on, it is that frame, as a line of
+    /// [`NextGrid`](Self::NextGrid) is; a frame later it is the next line.
+    ///
+    /// Before beat 0 the first signature's bars go on backwards. While the transport is stopped
+    /// the bars are counted on the engine's clock, as `NextGrid`'s grid is: the song laid from
+    /// frame 0 by the tempo map, without the loop, wherever the position stays.
+    ///
+    /// Under a loop the lines are those playback reaches: the region's start counts and its end
+    /// does not. A loop shorter than a bar with a line inside it reaches that line once a lap. A
+    /// loop with no bar line inside it has none once the lines before it have passed: the
+    /// command waits, without a [deadline](crate::Machine::deadline), until a change of loop
+    /// or meter gives it one.
+    ///
+    /// See [`Transport::next_bar_frame`](crate::Transport::next_bar_frame).
+    NextBar,
     /// The first frame of the next block the engine renders.
     NextBlock,
 }
@@ -42,7 +63,7 @@ impl At {
     /// Whether the time it names is one: a finite beat, or a finite grid longer than zero.
     pub(crate) fn is_valid(self) -> bool {
         match self {
-            Self::Frame(_) | Self::NextBlock => true,
+            Self::Frame(_) | Self::NextBar | Self::NextBlock => true,
             Self::Beat(beat) => beat.get().is_finite(),
             Self::NextGrid(grid) => is_grid(grid),
         }
@@ -76,6 +97,7 @@ enum AtRepr {
     Frame(Frame),
     Beat(Beat),
     NextGrid(BeatDuration),
+    NextBar,
     NextBlock,
 }
 
@@ -86,6 +108,7 @@ impl From<At> for AtRepr {
             At::Frame(frame) => Self::Frame(frame),
             At::Beat(beat) => Self::Beat(beat),
             At::NextGrid(grid) => Self::NextGrid(grid),
+            At::NextBar => Self::NextBar,
             At::NextBlock => Self::NextBlock,
         }
     }
@@ -100,6 +123,7 @@ impl TryFrom<AtRepr> for At {
             AtRepr::Frame(frame) => Self::Frame(frame),
             AtRepr::Beat(beat) => Self::Beat(beat),
             AtRepr::NextGrid(grid) => Self::NextGrid(grid),
+            AtRepr::NextBar => Self::NextBar,
             AtRepr::NextBlock => Self::NextBlock,
         };
         if at.is_valid() {

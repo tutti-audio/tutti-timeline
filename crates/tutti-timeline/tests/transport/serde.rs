@@ -17,6 +17,7 @@ fn an_at_reads_back_as_it_was_written() {
         At::Frame(Frame::new(48_000)),
         At::Beat(Beat::new(-2.5)),
         At::NextGrid(BeatDuration::new(0.25)),
+        At::NextBar,
         At::NextBlock,
     ] {
         let text = serde_json::to_string(&at).unwrap();
