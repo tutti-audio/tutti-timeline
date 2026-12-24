@@ -79,13 +79,14 @@ pub struct Position {
     pub jumps: Jumps,
 }
 
-/// Where a frame is on a grid, as [`Transport::grid_position_at`] reads it.
+/// Where a place is on a grid, as [`Transport::grid_position_of`] reads a beat of the song and
+/// [`Transport::grid_position_at`] a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridPosition {
     /// The index of the grid line in force: the last one reached in the song.
     pub index: i64,
     /// How far past that line, as a fraction of the grid's length, in `0.0..1.0`; exactly 0 on
-    /// the frame the line falls on.
+    /// the line.
     pub fraction: f64,
 }
 
@@ -431,29 +432,64 @@ impl Transport {
             .map(|(frame, _)| frame)
     }
 
-    /// Returns where `frame` is on the grid of `grid`: the line in force and how far past it
-    /// playback is, or `None` when `grid` is not finite and longer than zero.
+    /// Returns where the song's `beat` is on the grid of `grid`: the line in force and how far
+    /// past it the beat is, or `None` when `grid` is not finite and longer than zero, or `beat`
+    /// is not finite.
     ///
-    /// The lines are those of [`next_grid_frame`](Self::next_grid_frame), and the frames it
-    /// returns are exactly those that read a fraction of 0. A stopped transport reads the grid
-    /// laid on the engine's clock, so its reading moves with `frame` although
-    /// [`position_at`](Self::position_at) does not. A playing one reads a frame before its
-    /// `since` as that one.
+    /// The lines are those of [`next_grid_frame`](Self::next_grid_frame) on the song: every
+    /// `grid` from the meter change in force, each change a line. Only the meter map decides
+    /// the reading, not the playback or the loop. A beat a rounding step from a line is on it.
     ///
     /// # The index
     ///
     /// It counts places in the song, not lines played: line 0 is on the first meter change (beat
     /// 0), each line after it adds one, through later changes too, and the lines before it are
     /// negative. So a place has one index however playback reached it, and a loop wrap or a seek
-    /// takes the index to that of the place it lands on. A line in the last frame of a loop's
-    /// lap, with no frame before the wrap, is read on the wrap, unless a line falls on that
-    /// frame in the new lap.
+    /// takes the index to that of the place it lands on.
     ///
     /// # The fraction
     ///
     /// It is measured in lengths of `grid`, so between two meter changes it advances with the
     /// beat at one rate. Where a meter change comes less than `grid` after a line, the fraction
     /// stops short of 1: the change is the next line, and reads 0.
+    ///
+    /// The work is bounded by the number of meter changes; nothing allocates.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_music::MeterMap;
+    /// use tutti_tempo::TempoMap;
+    /// use tutti_timeline::Transport;
+    /// use tutti_units::{Beat, BeatDuration, Bpm, SampleRate, Samples};
+    ///
+    /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// let max_block = Samples::new(512);
+    /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, max_block);
+    ///
+    /// // A quarter of the way from line 2 to line 3.
+    /// let at = transport.grid_position_of(BeatDuration::new(1.0), Beat::new(2.25)).unwrap();
+    /// assert_eq!((at.index, at.fraction), (2, 0.25));
+    /// ```
+    #[must_use]
+    pub fn grid_position_of(&self, grid: BeatDuration, beat: Beat) -> Option<GridPosition> {
+        (is_grid(grid) && beat.get().is_finite()).then(|| self.line_of(grid, beat).1)
+    }
+
+    /// Returns where `frame` is on the grid of `grid`, or `None` when `grid` is not finite and
+    /// longer than zero.
+    ///
+    /// While playing, this is [`grid_position_of`](Self::grid_position_of) at the beat
+    /// [`position_at`](Self::position_at) reads, except on the frames
+    /// [`next_grid_frame`](Self::next_grid_frame) returns. A line falls between two frames as a
+    /// rule, so such a frame's beat is up to a frame past it: the reading there is the line's
+    /// index and a fraction of exactly 0. A line in the last frame of a loop's lap, with no
+    /// frame before the wrap, is read on the wrap, unless a line falls on that frame in the new
+    /// lap. A frame before `since` reads as that one.
+    ///
+    /// A stopped transport reads the grid laid on the engine's clock, so its reading moves with
+    /// `frame` although [`position_at`](Self::position_at) does not. For the place a stopped
+    /// transport stays on, give its beat to [`grid_position_of`](Self::grid_position_of).
     ///
     /// The work is bounded by the number of meter changes; nothing allocates.
     ///
@@ -483,24 +519,36 @@ impl Transport {
         let frame = frame.max(anchor.since);
         let u = frame.get() - anchor.since.get();
         let beat = self.beat_at(&mut view, anchor, u as f64);
-        let (line, index) = line_at_or_before(&self.meter, grid, beat);
-        let fraction = ((beat - line) / grid).max(0.0);
+        let (line, position) = self.line_of(grid, beat);
         match self.next_line(&mut view, anchor, grid, frame) {
             Some((on, reached)) if on == frame => {
                 // The line at the position, should it fall on this frame; else the one that
                 // does, which the wrap on this frame has left behind.
                 let index = if self.reaches(&mut view, anchor, line, frame) == Some(frame) {
-                    index
+                    position.index
                 } else {
-                    line_at_or_before(&self.meter, grid, reached).1
+                    self.line_of(grid, reached).1.index
                 };
                 Some(GridPosition {
                     index,
                     fraction: 0.0,
                 })
             }
-            _ => Some(GridPosition { index, fraction }),
+            _ => Some(position),
         }
+    }
+
+    /// The line of `grid`, which must be a length, in force at `beat`, and where `beat` is past
+    /// it.
+    fn line_of(&self, grid: BeatDuration, beat: Beat) -> (Beat, GridPosition) {
+        let (line, index) = line_at_or_before(&self.meter, grid, beat);
+        let past = beat - line;
+        let fraction = if past.get() <= LINE_TOLERANCE {
+            0.0
+        } else {
+            past / grid
+        };
+        (line, GridPosition { index, fraction })
     }
 
     /// The first frame at or after `from_frame` on which `anchor` reaches a line of `grid`, which

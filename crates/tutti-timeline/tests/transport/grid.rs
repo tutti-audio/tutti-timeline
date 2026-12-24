@@ -1,7 +1,7 @@
 //! Grid lines: multiples from the meter change in force, stopped or playing.
 
 use crate::common::*;
-use tutti_timeline::{GridPosition, Transport};
+use tutti_timeline::{GridPosition, Playback, Transport};
 use tutti_units::Frame;
 
 /// 4/4 for two bars, then 3/4 from beat 8 (frame 192 000).
@@ -233,5 +233,95 @@ fn a_grid_that_is_no_length_has_no_position() {
             None,
             "{grid}"
         );
+    }
+}
+
+fn of(transport: &Transport, grid: f64, at: f64) -> Option<(i64, f64)> {
+    transport
+        .grid_position_of(length(grid), beat(at))
+        .map(|p| (p.index, p.fraction))
+}
+
+/// Lines of 4 beats under changes at 6 and 7: on beats 0, 4, 6, 7 and 11, and every 4 before 0.
+/// The playback and the loop do not move a beat's reading.
+#[test]
+fn a_beats_grid_position_is_counted_from_the_meter_alone() {
+    let meter = meter(&[(0.0, 4, 4), (6.0, 7, 8), (7.0, 3, 4)]);
+    let still = Transport::new(ramp(), meter, RATE, BLOCK);
+    let looped = playing(still.clone(), 0, 2.0)
+        .with_loop(Some(region(1.0, 5.0)))
+        .unwrap();
+    for transport in [still, looped] {
+        for (at, index, fraction) in [
+            (-5.0, -2, 0.75),
+            (-4.0, -1, 0.0),
+            (-1.0, -1, 0.75),
+            (0.0, 0, 0.0),
+            (5.0, 1, 0.25),
+            (6.0, 2, 0.0),
+            (7.0, 3, 0.0),
+            (10.0, 3, 0.75),
+            (13.0, 4, 0.5),
+            // A rounding step either side of a line is on it.
+            (4.0 - 1e-12, 1, 0.0),
+            (4.0 + 1e-12, 1, 0.0),
+        ] {
+            assert_eq!(
+                of(&transport, 4.0, at),
+                Some((index, fraction)),
+                "beat {at}"
+            );
+        }
+    }
+}
+
+/// Every frame of a looped, ramping playback: the reading is that of the beat there, bit for
+/// bit, except on a line's frame, which reads 0.
+#[test]
+fn a_playing_frame_reads_as_its_beat_does_off_the_lines() {
+    let transport = playing(changing(), 100, 0.3)
+        .with_loop(Some(region(1.5, 7.5)))
+        .unwrap();
+    let grid = length(0.75);
+    let mut line = transport.next_grid_frame(grid, Frame::ZERO).unwrap();
+    let mut past_a_line = 0;
+    for at in 0..300_000 {
+        if line.get() < at {
+            line = transport.next_grid_frame(grid, frame(at)).unwrap();
+        }
+        let there = transport.position_at(frame(at)).beat;
+        let of_beat = transport.grid_position_of(grid, there).unwrap();
+        let at_frame = transport.grid_position_at(grid, frame(at)).unwrap();
+        if line.get() == at {
+            assert_eq!(at_frame.fraction, 0.0, "frame {at}");
+            past_a_line += usize::from(of_beat.fraction > 0.0);
+        } else {
+            assert_eq!(at_frame, of_beat, "frame {at}");
+        }
+    }
+    assert!(past_a_line > 3, "{past_a_line} line frames are past theirs");
+}
+
+/// Stopped, the position stays on its beat while the frame's reading is the engine clock's.
+#[test]
+fn a_stopped_beat_keeps_its_reading() {
+    let transport = four_then_three()
+        .with_playback(Playback::Stopped { beat: beat(9.5) })
+        .unwrap();
+    for at in [0, 108_000, 500_000] {
+        let there = transport.position_at(frame(at)).beat;
+        assert_eq!(of(&transport, 1.0, there.get()), Some((9, 0.5)), "{at}");
+    }
+    assert_eq!(read(&transport, 1.0, 108_000).index, 4);
+}
+
+#[test]
+fn no_length_or_no_beat_has_no_position() {
+    let transport = four_then_three();
+    for grid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(of(&transport, grid, 1.0), None, "grid {grid}");
+    }
+    for at in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(of(&transport, 1.0, at), None, "beat {at}");
     }
 }

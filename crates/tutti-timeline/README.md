@@ -59,8 +59,8 @@ assert_eq!(
 - A stopped transport counts its grid on the engine's clock from frame 0, which is what
   "start on the next bar" means before anything plays.
 - A grid's lines are counted from the meter change in force, and each change is a line.
-  `Transport::grid_position_at` reads the line in force at a frame and the way to the next, on
-  the lines `Transport::next_grid_frame` returns.
+  `Transport::grid_position_of` reads the line in force at a beat and how far past it the beat
+  is, and `Transport::grid_position_at` does so at a frame.
 
 ## Later
 
