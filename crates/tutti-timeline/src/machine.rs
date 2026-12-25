@@ -263,7 +263,10 @@ impl Machine {
         for (frame, index, passed) in due {
             if let Some(pending) = queue[index].take() {
                 self.late += u64::from(passed || frame < now);
-                changed |= self.apply(pending.command, now);
+                if self.apply(pending.command, now) {
+                    self.transport.count_change();
+                    changed = true;
+                }
             }
         }
         self.pending.extend(queue.into_iter().flatten());

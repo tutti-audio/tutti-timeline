@@ -220,6 +220,8 @@ pub struct Transport {
     /// The frame it last started to play from stopped.
     rolled_at: Option<Frame>,
     locates: Locates,
+    /// The changes that made this snapshot.
+    changes: u64,
     next: Option<Arc<Change>>,
 }
 
@@ -304,6 +306,7 @@ impl Transport {
             jumped_at: None,
             rolled_at: None,
             locates: Locates::default(),
+            changes: 0,
             next: None,
         }
     }
@@ -408,6 +411,17 @@ impl Transport {
         self.locates
     }
 
+    /// Returns how many changes made this snapshot, counted by the
+    /// [`Machine`](crate::Machine) from the transport it was given.
+    ///
+    /// The commands applied on one frame count one each, and those that changed nothing do not. A
+    /// reader that has rendered a frame under one count, and later finds a higher one in force on
+    /// it, was told of a change too late.
+    #[must_use]
+    pub fn change_count(&self) -> u64 {
+        self.changes
+    }
+
     /// Returns the next queued change: the frame it takes effect on, and the transport in force
     /// from that frame on. `None` when the [`Machine`](crate::Machine) that made this snapshot
     /// has none queued that has a frame and changes anything.
@@ -459,6 +473,11 @@ impl Transport {
             transport = next;
         }
         transport
+    }
+
+    /// Counts one more change.
+    pub(crate) fn count_change(&mut self) {
+        self.changes = self.changes.saturating_add(1);
     }
 
     pub(crate) fn set_next(&mut self, next: Option<Arc<Change>>) {

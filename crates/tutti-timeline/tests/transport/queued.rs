@@ -224,3 +224,16 @@ fn a_transport_made_from_a_snapshot_has_nothing_queued() {
         assert_eq!(transport.next_change(), None);
     }
 }
+
+/// Each command that changes something counts one, the queued ones on their frames.
+#[test]
+fn a_snapshot_counts_the_changes_that_made_it() {
+    let commands = [seek(8.0, on(400)), play(on(500)), seek(1.0, on(600))];
+    let mut machine = given(rolling(), &commands);
+    machine.command(seek(2.0, on(600)), frame(100)).unwrap();
+    let counts = |transport: &Transport| {
+        [0, 399, 400, 500, 599, 600].map(|at| transport.at(frame(at)).change_count())
+    };
+    assert_eq!(counts(machine.transport()), [0, 0, 1, 1, 1, 3]);
+    assert_eq!(machine.advance(frame(700)).unwrap().change_count(), 3);
+}
