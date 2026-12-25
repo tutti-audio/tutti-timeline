@@ -382,7 +382,7 @@ impl Transport {
 
     /// Returns the sample rate the frames are counted at.
     #[must_use]
-    pub fn rate(&self) -> SampleRate {
+    pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 
