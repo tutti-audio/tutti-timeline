@@ -51,9 +51,10 @@ assert_eq!(
 ## Queued changes
 
 [`Transport::next_change`] gives the next change of a snapshot, of any kind, with its frame, and
-[`Transport::at`] the transport in force on a frame ([`Transport::spans`] over a whole block). The nodes of a graph that compensates latency
-are on different frames: each reads the transport of its own, and all of them change on the same
-one. A player can also get ready for a change before it comes.
+[`Transport::at`] the transport in force on a frame ([`Transport::spans`] over a whole block). The
+nodes of a graph that compensates latency are on different frames: each reads the transport of its
+own, and all of them change on the same one. A player can also get ready for a change before it
+comes.
 
 So an app needs two frames, both of which its graph gives:
 
@@ -147,3 +148,4 @@ without any additional terms or conditions.
 [`LoopRegion`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.LoopRegion.html
 [`Transport::next_change`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.next_change
 [`Transport::at`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.at
+[`Transport::spans`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.spans
