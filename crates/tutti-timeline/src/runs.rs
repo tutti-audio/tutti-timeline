@@ -203,7 +203,7 @@ impl Transport {
 impl<'a> Runs<'a> {
     fn new(transport: &'a Transport, span: Range<Frame>) -> Self {
         let anchor = transport.anchor();
-        let mut view = transport.tempo_map().view(transport.rate());
+        let mut view = transport.tempo_map().view(transport.sample_rate());
         let laps = anchor.and_then(|anchor| transport.laps(&mut view, anchor));
         Self {
             transport,
@@ -260,7 +260,7 @@ impl<'a> Runs<'a> {
             end = end.min(since.saturating_add(laps.wrap(wraps + 1)));
         }
         let offset = (u as f64 - lap).max(0.0);
-        let rate = self.transport.rate().get();
+        let rate = self.transport.sample_rate().get();
         let base = self.view.seconds_at(origin);
         // The segment in force: a point within the frame tolerance of this frame is on it.
         let on = self
