@@ -223,6 +223,8 @@ pub struct Transport {
     locates: Locates,
     /// The changes that made this snapshot.
     changes: u64,
+    /// The frame of the last of them, and how many came on frames before it.
+    last_change: Option<(Frame, u64)>,
     next: Option<Arc<Change>>,
 }
 
@@ -308,6 +310,7 @@ impl Transport {
             rolled_at: None,
             locates: Locates::default(),
             changes: 0,
+            last_change: None,
             next: None,
         }
     }
@@ -415,13 +418,50 @@ impl Transport {
     /// Returns how many changes made this snapshot, counted by the
     /// [`Machine`](crate::Machine) from the transport it was given.
     ///
-    /// The commands applied on one frame count one each, and those that changed nothing do not. A
-    /// reader that has rendered a frame under one count, and later finds a higher one in force on
-    /// it, was told of a change too late. An equal one does not show that nothing came late: a late
-    /// change can leave a queued one with nothing to change.
+    /// The commands applied on one frame count one each, and those that changed nothing do not.
     #[must_use]
     pub fn change_count(&self) -> u64 {
         self.changes
+    }
+
+    /// Returns how many changes come on frames before `frame`, those that made this snapshot
+    /// ([`change_count`](Self::change_count)) and the queued ones.
+    ///
+    /// A reader that has rendered the frames before `frame` under one count, and finds a higher one
+    /// in a later snapshot, was told of a change too late. An equal one does not show that nothing
+    /// came late: a late change can leave a queued one with nothing to change.
+    ///
+    /// Of the frames the changes that made this snapshot came on, only the last is kept: the changes
+    /// on earlier ones count as before `frame`. So the answer is exact for the frame the
+    /// [`Machine`](crate::Machine) has [advanced](crate::Machine::advance) to and those after it,
+    /// and every reader has rendered up to there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_music::MeterMap;
+    /// use tutti_tempo::TempoMap;
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::{Bpm, Frame, SampleRate, Samples};
+    ///
+    /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let mut machine = Machine::new(transport);
+    /// // The frames before 480 are rendered: a play on that frame is in time.
+    /// let now = Frame::new(480);
+    /// machine.command(Command::Play { at: At::NextBlock }, now)?;
+    /// let playing = machine.advance(now).unwrap();
+    /// assert_eq!(playing.changes_before(now), 0);
+    /// assert_eq!(playing.changes_before(Frame::new(481)), 1);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use]
+    pub fn changes_before(&self, frame: Frame) -> u64 {
+        let before = self.at(Frame::new(frame.get().saturating_sub(1)));
+        match before.last_change {
+            Some((on, earlier)) if on >= frame => earlier,
+            _ => before.changes,
+        }
     }
 
     /// Returns the next queued change: the frame it takes effect on, and the transport in force
@@ -524,8 +564,11 @@ impl Transport {
         })
     }
 
-    /// Counts one more change.
-    pub(crate) fn count_change(&mut self) {
+    /// Counts one more change, on `frame`.
+    pub(crate) fn count_change(&mut self, frame: Frame) {
+        if self.last_change.is_none_or(|(on, _)| on != frame) {
+            self.last_change = Some((frame, self.changes));
+        }
         self.changes = self.changes.saturating_add(1);
     }
 

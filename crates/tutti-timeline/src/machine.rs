@@ -267,7 +267,7 @@ impl Machine {
             if let Some(pending) = queue[index].take() {
                 self.late += u64::from(passed || frame < now);
                 if self.apply(pending.command, now) {
-                    self.transport.count_change();
+                    self.transport.count_change(now);
                     changed = true;
                 }
             }

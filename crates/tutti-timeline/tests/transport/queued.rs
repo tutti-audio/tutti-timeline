@@ -238,6 +238,60 @@ fn a_snapshot_counts_the_changes_that_made_it() {
     assert_eq!(machine.advance(frame(700)).unwrap().change_count(), 3);
 }
 
+/// A change on the frame advanced to is not before it: the count before a frame is the same with the
+/// change queued and with it applied, also where commands share a frame or a change came earlier.
+#[test]
+fn the_changes_before_a_frame_are_the_same_once_the_past_is_forgotten() {
+    let commands = [
+        seek(8.0, on(400)),
+        play(on(500)),
+        seek(1.0, on(600)),
+        stop(StopMode::Pause, on(600)),
+        seek(2.0, on(700)),
+    ];
+    let queued = given(rolling(), &commands);
+    let counts = |transport: &Transport, now: u64| -> Vec<u64> {
+        (now..=701)
+            .map(|at| transport.changes_before(frame(at)))
+            .collect()
+    };
+    let want = counts(queued.transport(), 0);
+    for (at, count) in [
+        (0, 0),
+        (400, 0),
+        (401, 1),
+        (600, 1),
+        (601, 3),
+        (700, 3),
+        (701, 4),
+    ] {
+        assert_eq!(want[at], count, "before {at}");
+    }
+    for now in [399, 400, 401, 599, 600, 601, 700, 701] {
+        let mut machine = queued.clone();
+        machine.advance(frame(now));
+        let got = counts(machine.transport(), now);
+        assert_eq!(got, want[now as usize..], "advanced to {now}");
+        // Again, a block at a time.
+        let mut machine = queued.clone();
+        for on in (0..=now).step_by(100).chain([now]) {
+            machine.advance(frame(on));
+        }
+        let got = counts(machine.transport(), now);
+        assert_eq!(got, want[now as usize..], "advanced by blocks to {now}");
+    }
+}
+
+/// A change on frame 0 is not before it.
+#[test]
+fn nothing_is_before_the_first_frame() {
+    let mut machine = still();
+    machine.command(play(At::NextBlock), frame(0)).unwrap();
+    machine.advance(frame(0)).unwrap();
+    let counts = [0, 1].map(|at| machine.transport().changes_before(frame(at)));
+    assert_eq!(counts, [0, 1]);
+}
+
 /// The pieces cover the span, each under the transport `at` gives on all its frames, and a full
 /// queue inside one span allocates nothing.
 #[test]
