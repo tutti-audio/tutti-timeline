@@ -237,3 +237,35 @@ fn a_snapshot_counts_the_changes_that_made_it() {
     assert_eq!(counts(machine.transport()), [0, 0, 1, 1, 1, 3]);
     assert_eq!(machine.advance(frame(700)).unwrap().change_count(), 3);
 }
+
+/// The pieces cover the span, each under the transport `at` gives on all its frames, and a full
+/// queue inside one span allocates nothing.
+#[test]
+fn a_span_is_cut_at_each_queued_change() {
+    let mut machine = rolling();
+    for k in 0..Machine::CAPACITY as u64 {
+        machine
+            .command(seek(k as f64, on(100 + 3 * k)), frame(0))
+            .unwrap();
+    }
+    let transport = machine.transport();
+    let end = 100 + 3 * Machine::CAPACITY as u64;
+    for span in [0..end, 100..101, 101..160, 99..100, end..end + 9, 7..7] {
+        let (mut next, mut pieces) = (span.start, 0);
+        assert_no_alloc(|| {
+            for (piece, now) in transport.spans(frame(span.start)..frame(span.end)) {
+                assert!(piece.start.get() == next && piece.end > piece.start);
+                for on in piece.start.get()..piece.end.get() {
+                    assert!(core::ptr::eq(now, transport.at(frame(on))));
+                }
+                next = piece.end.get();
+                pieces += 1;
+            }
+        });
+        assert_eq!(next, span.end);
+        let cuts = (0..Machine::CAPACITY as u64)
+            .map(|k| 100 + 3 * k)
+            .filter(|cut| *cut > span.start && *cut < span.end);
+        assert_eq!(pieces, cuts.count() + usize::from(!span.is_empty()));
+    }
+}

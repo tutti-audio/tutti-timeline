@@ -2,6 +2,7 @@ use crate::at::is_grid;
 use crate::grid::{LINE_TOLERANCE, line_after, line_at_or_before};
 use crate::loop_region::{LoopRegion, LoopTooShort};
 use alloc::sync::Arc;
+use core::ops::Range;
 use tutti_music::{BarPosition, MeterMap};
 use tutti_tempo::{FRAME_TOLERANCE, TempoMap, TempoView, first_frame_at_or_after};
 use tutti_units::{Beat, BeatDuration, Bpm, Frame, FramesPerBeat, SampleRate, Samples, Seconds};
@@ -473,6 +474,53 @@ impl Transport {
             transport = next;
         }
         transport
+    }
+
+    /// Returns the frames of `span` cut at the queued changes, each piece with the transport in
+    /// force over it, in order. Nothing allocates.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_music::MeterMap;
+    /// use tutti_tempo::TempoMap;
+    /// use tutti_timeline::{At, Command, Machine, PlayState, Transport};
+    /// use tutti_units::{Bpm, Frame, SampleRate, Samples};
+    ///
+    /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// let stopped =
+    ///     Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let mut machine = Machine::new(stopped);
+    /// let play = Command::Play { at: At::Frame(Frame::new(500)) };
+    /// let transport = machine.command(play, Frame::ZERO)?.unwrap();
+    ///
+    /// let mut spans = transport.spans(Frame::new(300)..Frame::new(812));
+    /// let (before, stopped) = spans.next().unwrap();
+    /// assert_eq!(before, Frame::new(300)..Frame::new(500));
+    /// assert_eq!(stopped.position_at(before.start).state, PlayState::Stopped);
+    /// let (after, playing) = spans.next().unwrap();
+    /// assert_eq!(after, Frame::new(500)..Frame::new(812));
+    /// assert_eq!(playing.position_at(after.start).state, PlayState::Playing);
+    /// assert!(spans.next().is_none());
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    pub fn spans(&self, span: Range<Frame>) -> impl Iterator<Item = (Range<Frame>, &Self)> {
+        let mut start = span.start;
+        let mut transport = self.at(start);
+        core::iter::from_fn(move || {
+            if start >= span.end {
+                return None;
+            }
+            let from = start;
+            let now = transport;
+            start = span.end;
+            if let Some((frame, next)) = now.next_change()
+                && frame < span.end
+            {
+                (start, transport) = (frame, next);
+            }
+            Some((from..start, now))
+        })
     }
 
     /// Counts one more change.

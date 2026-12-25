@@ -26,7 +26,7 @@ let max_block = Samples::new(512);
 let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, max_block);
 let mut machine = Machine::new(transport);
 
-// The first frame not yet rendered.
+// The first frame that no node has rendered.
 let now = Frame::new(1_000);
 machine.command(Command::Play { at: At::NextBar }, now)?;
 
@@ -51,7 +51,7 @@ assert_eq!(
 ## Queued changes
 
 [`Transport::next_change`] gives the next change of a snapshot, of any kind, with its frame, and
-[`Transport::at`] the transport in force on a frame. The nodes of a graph that compensates latency
+[`Transport::at`] the transport in force on a frame ([`Transport::spans`] over a whole block). The nodes of a graph that compensates latency
 are on different frames: each reads the transport of its own, and all of them change on the same
 one. A player can also get ready for a change before it comes.
 
