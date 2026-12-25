@@ -5,8 +5,8 @@ use tutti_units::{Beat, BeatDuration, Frame};
 /// Every command says when; "as soon as possible" is [`NextBlock`](Self::NextBlock), a choice
 /// the caller writes and not a default.
 ///
-/// A time already past when the command is applied is not dropped: the command takes effect at
-/// the first frame not yet rendered and is counted as late
+/// A time already past when the command is given is not dropped: the command takes effect on the
+/// first frame it can, the one it is given for, and is counted as late
 /// ([`Machine::late_commands`](crate::Machine::late_commands)).
 ///
 /// With the `serde` feature an `At` reads and writes as its variant. Reading refuses a beat or
@@ -55,7 +55,8 @@ pub enum At {
     ///
     /// See [`Transport::next_bar_frame`](crate::Transport::next_bar_frame).
     NextBar,
-    /// The first frame of the next block the engine renders.
+    /// The frame the command is given for, `from` of
+    /// [`Machine::command`](crate::Machine::command): the first that no reader has rendered.
     NextBlock,
 }
 

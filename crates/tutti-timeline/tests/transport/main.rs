@@ -6,7 +6,6 @@ static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
 mod common;
 
-mod ahead;
 mod bar;
 mod grid;
 mod locate;
@@ -14,6 +13,7 @@ mod loops;
 mod machine;
 mod meter;
 mod no_alloc;
+mod queued;
 mod reading;
 mod runs;
 #[cfg(feature = "serde")]

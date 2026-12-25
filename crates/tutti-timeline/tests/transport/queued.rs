@@ -1,0 +1,226 @@
+//! The changes a snapshot holds after it, and what readers on different frames hear of them.
+//! At 120 BPM and 48 kHz a beat is 24 000 frames.
+
+use crate::common::*;
+use assert_no_alloc::assert_no_alloc;
+use tutti_timeline::{At, Command, Machine, Playback, Run, StopMode, Transport};
+
+fn on(at: u64) -> At {
+    At::Frame(frame(at))
+}
+
+fn seek(to: f64, at: At) -> Command {
+    Command::Seek { to: beat(to), at }
+}
+
+fn play(at: At) -> Command {
+    Command::Play { at }
+}
+
+fn stop(mode: StopMode, at: At) -> Command {
+    Command::Stop { at, mode }
+}
+
+fn rolling() -> Machine {
+    Machine::new(playing(stopped(tempo(120.0)), 0, 0.0))
+}
+
+fn still() -> Machine {
+    Machine::new(stopped(tempo(120.0)))
+}
+
+fn given(mut machine: Machine, commands: &[Command]) -> Machine {
+    for command in commands {
+        machine.command(command.clone(), frame(100)).unwrap();
+    }
+    machine
+}
+
+/// The frames of the changes queued in `transport`.
+fn changes(transport: &Transport) -> Vec<u64> {
+    std::iter::successors(transport.next_change(), |(_, after)| after.next_change())
+        .map(|(on, _)| on.get())
+        .collect()
+}
+
+/// One command of each kind, with a machine it changes.
+fn every_command(at: At) -> [(Machine, Command); 6] {
+    let (region, map) = (Some(region(0.0, 1.0)), tempo(60.0));
+    [
+        (still(), play(at)),
+        (rolling(), stop(StopMode::Pause, at)),
+        (rolling(), seek(8.0, at)),
+        (rolling(), Command::Loop { region, at }),
+        (rolling(), Command::Tempo { map, at }),
+        (
+            rolling(),
+            Command::Meter {
+                map: meter(&[(0.0, 3, 4)]),
+                at,
+            },
+        ),
+    ]
+}
+
+/// Whatever the command, a snapshot published when it is given holds the transport that the
+/// machine makes on its frame, and holds it until then.
+#[test]
+fn a_change_of_every_kind_is_in_the_snapshot_from_the_command_on() {
+    for (mut machine, command) in every_command(on(1_000)) {
+        let before = machine.transport().clone();
+        let given = machine
+            .command(command.clone(), frame(100))
+            .unwrap()
+            .cloned();
+        let given = given.expect("the snapshot changed");
+        let (frame_of, after) = given.next_change().expect("a change");
+        assert_eq!(frame_of, frame(1_000), "{command:?}");
+        assert_eq!(given.at(frame(999)).playback(), before.playback());
+        assert_eq!(given.at(frame(999)).tempo_map(), before.tempo_map());
+        assert_eq!(given.at(frame(1_000)), after);
+        assert_eq!(machine.advance(frame(999)), None);
+        assert_eq!(machine.advance(frame(1_000)), Some(after), "{command:?}");
+        assert_ne!(after, &before);
+    }
+}
+
+/// The frame `advance` is called on, late or not, changes nothing a reader hears.
+#[test]
+fn a_late_advance_makes_the_same_transport() {
+    for (machine, command) in every_command(on(1_000)) {
+        let on_time = |frames: &[u64]| {
+            let mut machine = machine.clone();
+            machine.command(command.clone(), frame(100)).unwrap();
+            for at in frames {
+                machine.advance(frame(*at));
+            }
+            assert_eq!(machine.late_commands(), 0);
+            machine.transport().clone()
+        };
+        assert_eq!(on_time(&[1_000, 9_000]), on_time(&[9_000]), "{command:?}");
+    }
+}
+
+/// Changes on different frames follow each other, and what is given for one frame is one change.
+#[test]
+fn changes_are_held_in_the_order_of_their_frames() {
+    let commands = [
+        seek(8.0, on(700)),
+        stop(StopMode::Pause, on(400)),
+        play(on(700)),
+        Command::Tempo {
+            map: tempo(60.0),
+            at: on(500),
+        },
+    ];
+    let machine = given(rolling(), &commands);
+    let transport = machine.transport();
+    assert_eq!(changes(transport), [400, 500, 700]);
+    let paused = transport.at(frame(450));
+    assert!(matches!(paused.playback(), Playback::Stopped { .. }));
+    assert_eq!(transport.at(frame(500)).tempo_map(), &tempo(60.0));
+    let last = transport.at(frame(10_000));
+    assert_eq!(last.position_at(frame(700)).beat, beat(8.0));
+    assert_eq!(
+        last.playback(),
+        Playback::Playing {
+            since: frame(700),
+            from: beat(8.0)
+        }
+    );
+    assert_eq!(last.next_change(), None);
+}
+
+/// A tempo change queued before a beat moves the frame of what waits for the beat: at 60 BPM
+/// from beat 1 on frame 24 000, beat 4 is on frame 168 000, and not on 96 000.
+#[test]
+fn a_change_moves_the_changes_after_it() {
+    let at = At::Beat(beat(4.0));
+    let mut machine = given(rolling(), &[seek(16.0, at)]);
+    assert_eq!(changes(machine.transport()), [96_000]);
+    let slower = Command::Tempo {
+        map: tempo(60.0),
+        at: on(24_000),
+    };
+    machine.command(slower, frame(100)).unwrap();
+    assert_eq!(changes(machine.transport()), [24_000, 168_000]);
+}
+
+/// A command that waits for a beat has no frame while the transport is stopped, and has one as
+/// soon as a start is queued.
+#[test]
+fn a_command_without_a_frame_is_held_once_it_has_one() {
+    let mut machine = given(still(), &[seek(8.0, At::Beat(beat(2.0)))]);
+    assert_eq!(changes(machine.transport()), [0; 0]);
+    machine.command(play(on(500)), frame(100)).unwrap();
+    assert_eq!(changes(machine.transport()), [500, 48_500]);
+}
+
+#[test]
+fn a_command_that_will_change_nothing_is_no_change() {
+    let machine = given(rolling(), &[play(on(500)), seek(1.0, on(600))]);
+    assert_eq!(changes(machine.transport()), [600]);
+}
+
+/// The runs after a queued change are those of the snapshot that applies it, in a tempo ramp
+/// (whose cuts are counted from the frame the transport rolled on) and across a loop's wrap.
+#[test]
+fn the_runs_after_a_change_are_those_of_the_snapshot_that_applies_it() {
+    let ramped = || stopped(ramp()).with_loop(Some(region(0.0, 6.0))).unwrap();
+    let rolling = || Machine::new(playing(ramped(), 3, 0.0));
+    let still = || Machine::new(ramped());
+    let cases: [(Machine, Vec<Command>); 5] = [
+        (still(), vec![play(on(1_000))]),
+        (still(), vec![seek(5.5, on(1_000))]),
+        (rolling(), vec![seek(5.5, on(1_000))]),
+        (
+            rolling(),
+            vec![stop(StopMode::Pause, on(400)), play(on(1_000))],
+        ),
+        (still(), vec![play(on(1_000)), seek(4.0, on(1_000))]),
+    ];
+    for (case, (machine, commands)) in cases.into_iter().enumerate() {
+        let mut machine = given(machine, &commands);
+        let span = frame(1_000)..frame(40_000);
+        let ahead = machine.transport().at(frame(1_000));
+        let ahead: Vec<Run> = ahead.runs(span.clone()).collect();
+        machine.advance(frame(400));
+        let applied = machine.advance(frame(1_000)).expect("a change");
+        let after: Vec<Run> = applied.runs(span).collect();
+        assert_eq!(ahead, after, "case {case}");
+    }
+}
+
+/// A full queue, each command a change of its own: the last is found, and nothing allocates.
+#[test]
+fn the_transport_of_a_frame_is_found_behind_a_full_queue() {
+    let mut machine = rolling();
+    for k in 0..Machine::CAPACITY as u64 {
+        machine
+            .command(seek(k as f64, on(1_000 + k)), frame(0))
+            .unwrap();
+    }
+    let transport = machine.transport();
+    assert_eq!(changes(transport).len(), Machine::CAPACITY);
+    let last = Machine::CAPACITY as u64 - 1;
+    assert_no_alloc(|| {
+        for k in 0..=last {
+            let on = frame(1_000 + k);
+            assert!(transport.at(on).position_at(on).beat == beat(k as f64));
+        }
+        assert!(transport.at(frame(999)).position_at(frame(0)).beat == beat(0.0));
+        assert!(transport.at(frame(u64::MAX)).next_change().is_none());
+    });
+}
+
+/// Building on a snapshot by hand starts from it alone.
+#[test]
+fn a_transport_made_from_a_snapshot_has_nothing_queued() {
+    let snapshot = given(rolling(), &[seek(8.0, on(500))]).transport().clone();
+    let looped = snapshot.clone().with_loop(None).unwrap();
+    let moved = snapshot.clone().with_playback(snapshot.playback()).unwrap();
+    let machine = Machine::new(snapshot);
+    for transport in [&looped, &moved, machine.transport()] {
+        assert_eq!(transport.next_change(), None);
+    }
+}

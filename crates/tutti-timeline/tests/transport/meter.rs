@@ -8,7 +8,7 @@
 use crate::common::*;
 use tutti_music::{MeterMap, TimeSignature};
 use tutti_tempo::TempoMap;
-use tutti_timeline::{At, Command, Machine, PendingJump, Playback, StopMode, Transport};
+use tutti_timeline::{At, Command, Machine, Playback, StopMode, Transport};
 use tutti_units::{Beat, Frame};
 
 fn three_from_beat_2() -> MeterMap {
@@ -169,15 +169,15 @@ fn a_queued_stop_takes_the_new_line_in_a_tempo_ramp() {
     }
 }
 
-fn pending(at: f64, on: u64) -> Option<PendingJump> {
-    Some(PendingJump {
+fn pending(at: f64, on: u64) -> Option<QueuedJump> {
+    Some(QueuedJump {
         beat: beat(at),
-        frame: Some(frame(on)),
+        frame: (frame(on)),
         rolls: true,
     })
 }
 
-/// Queueing a change moves nothing; the snapshot that has the new map states the new frame.
+/// A queued meter change moves the frame of what waits for a line after it.
 #[test]
 fn a_pending_jump_is_restated_under_the_new_map() {
     let seek = Command::Seek {
@@ -189,11 +189,12 @@ fn a_pending_jump_is_restated_under_the_new_map() {
         (Machine::new(stopped(tempo(120.0))), play_on(4.0), 0.0),
     ] {
         give(&mut machine, command, 1_000);
-        assert_eq!(machine.transport().pending_jump(), pending(to, 96_000));
+        assert_eq!(queued_jump(machine.transport()), pending(to, 96_000));
         let change = remeter(three_from_beat_2(), At::Frame(frame(30_000)));
-        assert_eq!(machine.command(change, frame(1_000)).unwrap(), None);
+        let given = machine.command(change, frame(1_000)).unwrap();
+        assert_eq!(queued_jump(given.unwrap()), pending(to, 48_000));
         let changed = machine.advance(frame(30_000)).unwrap();
-        assert_eq!(changed.pending_jump(), pending(to, 48_000));
+        assert_eq!(queued_jump(changed), pending(to, 48_000));
     }
 }
 

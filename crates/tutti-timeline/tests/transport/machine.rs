@@ -222,7 +222,7 @@ fn a_time_already_past_applies_now_and_is_counted() {
     assert_eq!(beat_on(again, 60_000), beat(2.0));
     assert_eq!(machine.late_commands(), 2);
 
-    // A grid line the caller did not stop on.
+    // A grid line that `advance` is called past applies on the line, and is not late.
     give(
         &mut machine,
         stop(StopMode::Pause, At::NextGrid(length(1.0))),
@@ -230,8 +230,8 @@ fn a_time_already_past_applies_now_and_is_counted() {
     );
     assert_eq!(machine.deadline(), Some(frame(84_000)));
     let paused = machine.advance(frame(90_000)).unwrap();
-    assert_eq!(beat_on(paused, 90_000), beat(3.25));
-    assert_eq!(machine.late_commands(), 3);
+    assert_eq!(beat_on(paused, 90_000), beat(3.0));
+    assert_eq!(machine.late_commands(), 2);
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn the_next_block_is_never_late() {
     let mut machine = machine();
     give(&mut machine, play(At::NextBlock), 0);
     let transport = machine.advance(frame(512)).unwrap();
-    assert_eq!(beat_on(transport, 512), Beat::ZERO);
+    assert_eq!(beat_on(transport, 24_000), beat(1.0));
     assert_eq!(machine.late_commands(), 0);
 }
 
@@ -257,14 +257,16 @@ fn commands_due_on_one_frame_apply_in_the_order_given() {
     assert_eq!(last(9.0, 4.0), beat(4.0));
 }
 
-/// A command for the next block is due on the block's frame, so one given before it for that
-/// frame applies first.
+/// The next block is the frame the command is given for, whenever `advance` is called.
 #[test]
-fn the_next_block_is_the_frame_it_applies_on() {
+fn the_next_block_is_the_frame_a_command_is_given_for() {
     let mut machine = rolling();
     give(&mut machine, seek(4.0, At::Frame(frame(64))), 0);
-    give(&mut machine, seek(9.0, At::NextBlock), 0);
-    assert_eq!(beat_on(machine.advance(frame(64)).unwrap(), 64), beat(9.0));
+    give(&mut machine, seek(9.0, At::NextBlock), 32);
+    let given = machine.transport();
+    assert_eq!(beat_on(given.at(frame(32)), 32), beat(9.0));
+    assert_eq!(beat_on(given.at(frame(64)), 64), beat(4.0));
+    assert_eq!(beat_on(machine.advance(frame(64)).unwrap(), 64), beat(4.0));
 }
 
 /// The beat waits while stopped and is due on the frame playback starts on it.
@@ -274,8 +276,8 @@ fn a_command_made_due_by_a_change_applies_in_the_same_call() {
     give(&mut machine, seek(8.0, At::Beat(Beat::ZERO)), 0);
     give(&mut machine, play(At::NextBlock), 0);
     assert_eq!(
-        beat_on(machine.advance(frame(100)).unwrap(), 100),
-        beat(8.0)
+        beat_on(machine.advance(frame(100)).unwrap(), 24_000),
+        beat(9.0)
     );
     assert_eq!((machine.pending(), machine.deadline()), (0, None));
     assert_eq!(machine.late_commands(), 0);

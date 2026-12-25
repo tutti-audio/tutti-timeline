@@ -6,7 +6,7 @@
 use crate::common::*;
 use tutti_music::MeterMap;
 use tutti_tempo::TempoMap;
-use tutti_timeline::{At, Command, Machine, PendingJump, Playback, StopMode, Transport};
+use tutti_timeline::{At, Command, Machine, Playback, StopMode, Transport};
 use tutti_units::{Beat, Frame};
 
 /// Playing from beat 0 since frame 0, in 4/4.
@@ -236,12 +236,7 @@ fn a_loop_with_no_bar_line_keeps_the_command_waiting() {
         let mut machine = Machine::new(looped.clone());
         give(&mut machine, seek(1.0), 1);
         assert_eq!(machine.deadline(), None);
-        let waiting = Some(PendingJump {
-            beat: beat(1.0),
-            frame: None,
-            rolls: true,
-        });
-        assert_eq!(machine.transport().pending_jump(), waiting);
+        assert_eq!(machine.transport().next_change(), None);
         give(&mut machine, change, 1);
         machine.advance(frame(80_000)).unwrap();
         assert_eq!(machine.deadline(), Some(frame(due)));
@@ -279,9 +274,9 @@ fn a_queued_stop_follows_a_change_of_tempo() {
 fn a_pending_jump_for_the_next_bar_is_restated_under_the_new_meter() {
     let waltz = meter(&[(0.0, 3, 4)]);
     let pending = |to: f64, on: u64| {
-        Some(PendingJump {
+        Some(QueuedJump {
             beat: Beat::new(to),
-            frame: Some(frame(on)),
+            frame: (frame(on)),
             rolls: true,
         })
     };
@@ -291,9 +286,9 @@ fn a_pending_jump_for_the_next_bar_is_restated_under_the_new_meter() {
     ] {
         let mut machine = machine();
         give(&mut machine, command, 1_000);
-        assert_eq!(machine.transport().pending_jump(), pending(to, 96_000));
+        assert_eq!(queued_jump(machine.transport()), pending(to, 96_000));
         give(&mut machine, remeter(waltz.clone(), 30_000), 1_000);
         let changed = machine.advance(frame(30_000)).unwrap();
-        assert_eq!(changed.pending_jump(), pending(to, 72_000));
+        assert_eq!(queued_jump(changed), pending(to, 72_000));
     }
 }

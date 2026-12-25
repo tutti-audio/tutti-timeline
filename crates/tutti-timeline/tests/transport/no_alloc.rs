@@ -2,9 +2,7 @@
 
 use crate::common::*;
 use assert_no_alloc::assert_no_alloc;
-use tutti_timeline::{
-    At, Command, Locate, Machine, RunCursor, Segment, StopMode, TimeMap, Transport,
-};
+use tutti_timeline::{At, Command, Locate, Machine, RunCursor, Segment, TimeMap, Transport};
 use tutti_units::{Beat, Seconds};
 
 #[test]
@@ -36,22 +34,10 @@ fn no_query_allocates() {
     let map = TimeMap::<Beat>::new(segments).unwrap();
     let mut hint = 0;
     let mut acc = 0;
-    let mut driven = Machine::new(looped.clone());
-    let mut locate = Locate::new(driven.transport().locates(), beat(0.0), 4, frame(0), None);
+    let queued = machine.transport().clone();
+    let mut locate = Locate::new(queued.locates(), beat(0.0), 4, frame(0), None);
     let mut cursor = RunCursor::default();
-    let mut metered = Machine::new(looped.clone());
-    let remeter = Command::Meter {
-        map: meter(&[(0.0, 3, 4)]),
-        at: At::NextGrid(length(4.0)),
-    };
     assert_no_alloc(|| {
-        acc += u64::from(metered.command(remeter, frame(100)).unwrap().is_some());
-        let stop = Command::Stop {
-            at: At::NextGrid(length(3.0)),
-            mode: StopMode::Pause,
-        };
-        acc += u64::from(metered.command(stop, frame(100)).unwrap().is_some());
-        acc += metered.deadline().map_or(0, |f| f.get());
         for transport in [&looped, &still] {
             for step in 0..4_000 {
                 let at = frame(step * 977);
@@ -86,29 +72,16 @@ fn no_query_allocates() {
                     let source = map.segments()[index].source_at(x) + map.source_at(x);
                     acc += source.get().abs() as u64 + u64::from(map.jumps_at(index));
                 }
+                acc += queued.at(at).position_at(at).jumps.get();
                 acc += machine.deadline().map_or(0, |f| f.get());
             }
         }
     });
     assert_no_alloc(|| {
         for block in 1..2_000 {
-            let now = frame(block * 64);
-            let at = At::Frame(frame(block * 64 + 32));
-            let commands = [
-                Command::Stop {
-                    at,
-                    mode: StopMode::Pause,
-                },
-                Command::Seek { to: beat(1.0), at },
-                Command::Play { at },
-            ];
-            for command in commands {
-                acc += u64::from(driven.command(command, now).unwrap().is_some());
-            }
-            acc += u64::from(driven.advance(frame(block * 64 + 32)).is_some());
-            let count = driven.transport().locates();
+            let count = queued.at(frame(block * 64)).locates();
             locate.report((block % 4) as usize, Some(count)).unwrap();
-            acc += u64::from(locate.poll(now).is_some());
+            acc += u64::from(locate.poll(frame(block * 64)).is_some());
         }
     });
     assert!(acc > 0, "the calls ran");

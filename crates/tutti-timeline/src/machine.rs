@@ -1,7 +1,8 @@
 use crate::at::At;
 use crate::command::{Command, CommandError, StopMode};
 use crate::loop_region::LoopTooShort;
-use crate::transport::{PendingJump, Playback, Queued, Transport};
+use crate::transport::{Change, Playback, Transport};
+use alloc::sync::Arc;
 use arrayvec::ArrayVec;
 use tutti_units::{Beat, Frame};
 
@@ -26,20 +27,29 @@ struct Due {
 /// The sans-IO state machine that turns [`Command`]s into [`Transport`] snapshots.
 ///
 /// It has no thread, clock or I/O: the caller says which frame it is. Call
-/// [`command`](Self::command) to queue a change, [`deadline`](Self::deadline) for the frame of
-/// the next one, and [`advance`](Self::advance) on reaching it; publish the snapshot either of
-/// them returns. A queued start or seek changes the snapshot before it applies
-/// ([`Transport::pending_jump`]).
+/// [`command`](Self::command) to queue a change and [`advance`](Self::advance) as frames are
+/// rendered, and publish the snapshot either of them returns. A snapshot holds the changes
+/// queued after it ([`Transport::next_change`]), so its readers change on the right frame by
+/// themselves, whenever `advance` is called.
 ///
-/// `now` is the first frame not yet rendered. It must not go backwards; an earlier one is read
-/// as the frame of the last change.
+/// # The two frames
+///
+/// The readers of a snapshot are not all on one frame. In a graph that compensates latency, a
+/// node with latency after it renders frames that are heard later.
+///
+/// - [`command`](Self::command) takes the first frame that *no* reader has rendered: the frames
+///   the graph has rendered, and the graph's output latency after them, and what is rendered
+///   before the snapshot is published. A change queued from there is in time for every reader.
+/// - [`advance`](Self::advance) takes the first frame that *not every* reader has rendered: the
+///   frames the graph has rendered. It forgets what was before.
+///
+/// Both calls allocate, as they make a snapshot.
 ///
 /// # When a command takes effect
 ///
-/// A command takes effect on the `now` of the [`advance`](Self::advance) that applies it, so
-/// that advance has to be called with the [`deadline`](Self::deadline) itself, as by cutting a
-/// block there. One applied after its frame still applies, on `now`, and is counted
-/// ([`late_commands`](Self::late_commands)). [`At::NextBlock`] is never late.
+/// A command takes effect on the frame its [`At`] names. A time that had passed when the command
+/// was given is that of the first frame it can take effect on, and is counted
+/// ([`late_commands`](Self::late_commands)). [`At::NextBlock`] is that frame, and never late.
 ///
 /// A time is resolved against the snapshot in force, and again after each change: a tempo
 /// change moves the frame of a pending beat, grid line or bar line, and a meter change that of
@@ -87,7 +97,7 @@ impl Machine {
             Playback::Playing { since, from, .. } => (since, from),
         };
         // A new machine has nothing queued.
-        transport.set_queued(None);
+        transport.set_next(None);
         Self {
             transport,
             pending: ArrayVec::new(),
@@ -109,16 +119,18 @@ impl Machine {
         self.pending.len()
     }
 
-    /// Returns how many commands have been applied after the time they named, since the
-    /// machine was made.
+    /// Returns how many of the commands applied since the machine was made named a time that had
+    /// passed when they were given.
     #[must_use]
     pub fn late_commands(&self) -> u64 {
         self.late
     }
 
-    /// Queues `command`, given at `now`, and returns the new snapshot if that changed it.
-    /// Where the transport is changes only at [`advance`](Self::advance); what this changes
-    /// is [`Transport::pending_jump`].
+    /// Queues `command` to take effect on `from` at the earliest, and returns the new snapshot if
+    /// that changed it: the change is among those queued in it ([`Transport::next_change`]).
+    ///
+    /// `from` is the first frame that no reader of the snapshot has rendered, as the type's
+    /// documentation says. One before the last change is read as the frame of that change.
     ///
     /// A loop is checked against the tempo map in force and every pending one, and a tempo map
     /// against the loop in force and every pending one, so that a queued command cannot fail
@@ -131,7 +143,7 @@ impl Machine {
     pub fn command(
         &mut self,
         command: Command,
-        now: Frame,
+        from: Frame,
     ) -> Result<Option<&Transport>, CommandError> {
         let at = command.at();
         let seek_is_valid = !matches!(&command, Command::Seek { to, .. } if !to.get().is_finite());
@@ -150,7 +162,7 @@ impl Machine {
         if let Err(reason) = self.check_loops(&command) {
             return Err(CommandError::LoopTooShort { command, reason });
         }
-        let from = now.max(self.clock);
+        let from = from.max(self.clock);
         self.pending
             .try_push(Pending { command, from })
             .map_err(|full| CommandError::Full(full.element().command))?;
@@ -169,142 +181,62 @@ impl Machine {
             .min()
     }
 
-    /// Applies every command due at or before `now`, on `now`, and returns the new snapshot if
-    /// that changed it.
+    /// Applies every command due at or before `now`, each on its own frame, and returns the new
+    /// snapshot if that changed it.
     ///
-    /// A change can make another command due on `now`, such as a beat the change moves the
-    /// position to; it applies in the same call, so [`deadline`](Self::deadline) is past `now`
-    /// or `None` afterwards.
+    /// `now` is the first frame that not every reader has rendered, as the type's documentation
+    /// says. What a reader hears does not depend on when this is called: the snapshot before held
+    /// the same changes.
     pub fn advance(&mut self, now: Frame) -> Option<&Transport> {
-        let now = now.max(self.clock);
         let queued = self.pending.len();
         let mut changed = false;
-        // Each pass that goes on has applied a command, so there are at most CAPACITY.
-        for _ in 0..CAPACITY {
-            if !self.apply_due(now) {
-                break;
-            }
-            changed = true;
-            self.clock = now;
-            for pending in &mut self.pending {
-                pending.from = pending.from.max(now);
-            }
+        // Each step applies a command, so there are at most CAPACITY.
+        while let Some(frame) = self.deadline().filter(|frame| *frame <= now) {
+            changed |= self.step(frame);
         }
-        // With the queue as it was and nothing applied, what it says is as it was.
-        if changed || self.pending.len() != queued {
+        // With the queue as it was, what is queued after the snapshot is as it was.
+        if self.pending.len() != queued {
             changed |= self.restate();
         }
         changed.then_some(&self.transport)
     }
 
-    /// States the earliest queued start or seek in the snapshot, and says whether that
-    /// changed it.
-    fn restate(&mut self) -> bool {
-        let next = self.next_jump();
-        let changed = next != self.transport.queued();
-        self.transport.set_queued(next);
+    /// Applies what is due on `frame`, the [`deadline`](Self::deadline), and says whether the
+    /// snapshot changed.
+    fn step(&mut self, frame: Frame) -> bool {
+        let changed = self.apply_due(frame);
+        self.clock = frame;
+        for pending in &mut self.pending {
+            pending.from = pending.from.max(frame);
+        }
         changed
     }
 
-    /// The first queued command that will start playback or seek, in the order they apply.
-    fn next_jump(&self) -> Option<Queued> {
-        // As `apply_due` orders what is due together: by the frame named, then as given.
-        let mut queue: ArrayVec<(Frame, usize, Frame), CAPACITY> = self
-            .pending
-            .iter()
-            .enumerate()
-            .filter_map(|(index, p)| {
-                let due = self.due(p)?;
-                let on = due.frame.max(p.from);
-                let order = match p.command.at() {
-                    At::NextBlock => on,
-                    _ => due.frame,
-                };
-                Some((order, index, on))
-            })
-            .collect();
-        queue.sort_unstable();
-
-        // Where the position is left by the stops before it: `None` while playing.
-        let mut stopped = match self.transport.playback() {
-            Playback::Stopped { beat } => Some(beat),
-            Playback::Playing { .. } => None,
-        };
-        let mut roll_frame = self.transport.roll_frame();
-        let mut play_start = self.play_start;
-        // The start or seek found: its frame, the beat it seeks to and whether it moves.
-        let mut found = None;
-        let mut target = None;
-        let mut moves = false;
-        for &(_, index, frame) in &queue {
-            // What applies with the one found still says where it leaves the transport.
-            if found.is_some_and(|on| frame > on) {
+    /// Puts the queued changes in the snapshot, and says whether that changed it.
+    fn restate(&mut self) -> bool {
+        // The queue is applied on a copy: a change can move, or make due, the ones after it.
+        let mut ahead = self.clone();
+        ahead.transport.set_next(None);
+        let mut changes: ArrayVec<Change, CAPACITY> = ArrayVec::new();
+        while let Some(frame) = ahead.deadline() {
+            if !ahead.step(frame) {
                 continue;
             }
-            match self.pending[index].command {
-                Command::Play { .. } => {
-                    if let Some(beat) = stopped {
-                        play_start = beat;
-                        target = target.or(stopped);
-                        stopped = None;
-                        roll_frame = Some(frame);
-                        found = found.or(Some(frame));
-                    }
-                }
-                Command::Seek { to, .. } => {
-                    target = Some(to);
-                    stopped = stopped.map(|_| to);
-                    moves = true;
-                    found = found.or(Some(frame));
-                }
-                Command::Stop { mode, .. } => {
-                    let here = match (stopped, target) {
-                        (Some(beat), _) => beat,
-                        (None, Some(to)) if moves => to,
-                        (None, _) => self.transport.position_at(frame).beat,
-                    };
-                    let to = match mode {
-                        StopMode::Stop => Beat::ZERO,
-                        StopMode::Pause => here,
-                        StopMode::ReturnToStart => play_start,
-                    };
-                    // Only a stop on the frame found moves the position there.
-                    moves = found.is_some() && (moves || to != here);
-                    stopped = Some(to);
-                    roll_frame = None;
-                }
-                Command::Loop { .. } | Command::Tempo { .. } | Command::Meter { .. } => {}
+            let transport = ahead.transport.clone();
+            match changes.last_mut() {
+                Some(last) if last.frame == frame => last.transport = transport,
+                _ => changes.push(Change { frame, transport }),
             }
         }
-        if let (Some(frame), Some(target)) = (found, target) {
-            return Some(Queued {
-                jump: PendingJump {
-                    beat: stopped.unwrap_or(target),
-                    frame: Some(frame),
-                    rolls: stopped.is_none(),
-                },
-                roll_frame,
-                moves,
-            });
-        }
-        // What has no frame yet.
-        self.pending
-            .iter()
-            .filter(|p| self.due(p).is_none())
-            .find_map(|p| match p.command {
-                Command::Seek { to, .. } => Some((to, stopped.is_none())),
-                Command::Play { .. } => stopped.map(|beat| (beat, true)),
-                _ => None,
-            })
-            .map(|(beat, rolls)| Queued {
-                jump: PendingJump {
-                    beat,
-                    frame: None,
-                    rolls,
-                },
-                roll_frame: None,
-                moves: false,
-            })
+        let next = changes.into_iter().rev().fold(None, |after, mut change| {
+            change.transport.set_next(after);
+            Some(Arc::new(change))
+        });
+        let mut transport = self.transport.clone();
+        transport.set_next(next);
+        let changed = transport != self.transport;
+        self.transport = transport;
+        changed
     }
 
     /// Applies the commands due under the snapshot in force, and says whether it changed.
@@ -317,12 +249,7 @@ impl Machine {
             .enumerate()
             .filter_map(|(index, p)| {
                 let due = self.due(p)?;
-                // The next block is the one `now` begins, whenever that is.
-                let frame = match p.command.at() {
-                    At::NextBlock => now,
-                    _ => due.frame,
-                };
-                (due.frame <= now).then_some((frame, index, due.passed))
+                (due.frame.max(p.from) <= now).then_some((due.frame, index, due.passed))
             })
             .collect();
         if due.is_empty() {

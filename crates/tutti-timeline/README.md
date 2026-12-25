@@ -30,7 +30,6 @@ let mut machine = Machine::new(transport);
 let now = Frame::new(1_000);
 machine.command(Command::Play { at: At::NextBar }, now)?;
 
-// Cut the block at the deadline and advance there.
 let start = machine.deadline().unwrap();
 assert_eq!(start, Frame::new(96_000));
 let playing = machine.advance(start).unwrap();
@@ -49,6 +48,24 @@ assert_eq!(
 # Ok::<(), tutti_timeline::CommandError>(())
 ```
 
+## Queued changes
+
+[`Transport::next_change`] gives the next change of a snapshot, of any kind, with its frame, and
+[`Transport::at`] the transport in force on a frame. The nodes of a graph that compensates latency
+are on different frames: each reads the transport of its own, and all of them change on the same
+one. A player can also get ready for a change before it comes.
+
+So an app needs two frames, both of which its graph gives:
+
+- `Machine::command` takes the first frame that no node has rendered: the frames rendered, and
+  the graph's output latency after them, and what is rendered before the snapshot is published. A
+  change from there on is in time for every node.
+- `Machine::advance` takes the frames rendered. It only forgets the past, so nothing depends on
+  when it is called.
+
+A command that waits for a beat or a bar line that playback does not reach has no frame, and is
+in no snapshot until another change gives it one.
+
 ## Runs
 
 A player that reads by position does not ask for the position of every frame.
@@ -65,17 +82,17 @@ jumps where two segments do not meet. Feed it the figures of a run.
 
 ## Locate, then roll
 
-A queued start or seek is stated in the snapshot before it applies
-([`Transport::pending_jump`]), so a player can get ready for it; `Machine::command` returns the
-new snapshot when that changes. It says where the position will be and whether the transport
-rolls after it, and [`Transport::runs_after_jump`] gives its runs, to read ahead of it. A seek, and a stop that moves the position, also count up
+A seek, and a stop that moves the position, count up
 [`Transport::locates`]. A [`Locate`] is the waiting: each player reports the count it is
 prepared for, and it says to roll when all have or a bound has passed. It takes the frame it is
 asked on and has no clock.
 
 ## Rules
 
-- A time already past is not dropped: it takes effect at once and is counted.
+- A time that has passed when a command is given is not dropped: the command takes effect on the
+  first frame it can, and is counted.
+- A `Machine` allocates, and belongs on the thread that publishes its snapshots. Reading a
+  snapshot does not allocate.
 - The position is continuous except at a seek or a loop wrap, and [`Jumps`] counts both.
 - In a ramp a run's beat is within a frame of the tempo integral for any ramp between 60 and
   240 BPM lasting 0.1 s or more, at 16 kHz or higher.
@@ -120,8 +137,6 @@ without any additional terms or conditions.
 [`Machine`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Machine.html
 [`TimeMap`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.TimeMap.html
 [`Locate`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Locate.html
-[`Transport::runs_after_jump`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.runs_after_jump
-[`Transport::pending_jump`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.pending_jump
 [`Transport::locates`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.locates
 [`Run`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Run.html
 [`RunCursor`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.RunCursor.html
@@ -130,3 +145,5 @@ without any additional terms or conditions.
 [`At`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/enum.At.html
 [`Jumps`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Jumps.html
 [`LoopRegion`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.LoopRegion.html
+[`Transport::next_change`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.next_change
+[`Transport::at`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.at

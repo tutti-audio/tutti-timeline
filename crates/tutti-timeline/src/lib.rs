@@ -9,9 +9,9 @@
 //!   frames.
 //! - A [`TimeMap`] is a piecewise-linear map from beats or seconds since an origin to the time
 //!   in a source, for a player that warps or follows the tempo.
-//! - [`Machine`] queues [`Command`]s, each timed by an [`At`], and makes the next snapshot
-//!   when the caller reaches the frame of one. It has no thread, clock or I/O. A snapshot
-//!   states the queued start or seek ([`PendingJump`]) and counts the [`Locates`].
+//! - [`Machine`] queues [`Command`]s, each timed by an [`At`], and makes the snapshots. It has no
+//!   thread, clock or I/O. A snapshot holds the changes queued after it
+//!   ([`Transport::next_change`]), so that readers on different frames all change on the same one.
 //! - A [`Locate`] gathers which players are prepared for a new position, and says when to
 //!   roll.
 //!
@@ -55,8 +55,7 @@ pub use machine::Machine;
 pub use runs::{Run, RunCursor, Runs};
 pub use time_map::{SecondsPerBeat, SecondsPerSecond, Segment, TimeAxis, TimeMap, TimeMapError};
 pub use transport::{
-    GridPosition, Jumped, Jumps, Locates, NotFinite, PendingJump, PlayState, Playback, Position,
-    Transport,
+    GridPosition, Jumped, Jumps, Locates, NotFinite, PlayState, Playback, Position, Transport,
 };
 
 #[cfg(doctest)]

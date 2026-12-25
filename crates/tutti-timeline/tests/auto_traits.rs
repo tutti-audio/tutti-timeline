@@ -3,9 +3,9 @@
 
 use tutti_timeline::{
     At, Command, CommandError, InvalidLoop, Jumped, Jumps, Locate, Locates, LoopRegion,
-    LoopTooShort, Machine, NoSuchClip, NotFinite, PendingJump, PlayState, Playback, Position, Roll,
-    Run, RunCursor, Runs, SecondsPerBeat, SecondsPerSecond, Segment, StopMode, TimeMap,
-    TimeMapError, Transport,
+    LoopTooShort, Machine, NoSuchClip, NotFinite, PlayState, Playback, Position, Roll, Run,
+    RunCursor, Runs, SecondsPerBeat, SecondsPerSecond, Segment, StopMode, TimeMap, TimeMapError,
+    Transport,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -38,6 +38,5 @@ fn every_public_type_is_send_and_sync() {
     assert_send_sync::<Locate>();
     assert_send_sync::<Locates>();
     assert_send_sync::<NoSuchClip>();
-    assert_send_sync::<PendingJump>();
     assert_send_sync::<Roll>();
 }

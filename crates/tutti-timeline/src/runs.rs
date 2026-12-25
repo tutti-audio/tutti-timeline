@@ -198,70 +198,11 @@ impl Transport {
         runs.first = Some(self.jumps_between(span.start, next).total() > 0);
         runs
     }
-
-    /// Returns the [`Run`]s of `span` as they will be once the
-    /// [`pending_jump`](Self::pending_jump) has taken effect: what
-    /// [`runs`](Self::runs) of the snapshot of that frame returns, so that a player can read
-    /// ahead of a start or a seek. Nothing is cloned or allocated.
-    ///
-    /// `None` when nothing is pending, or what is pending has no frame yet.
-    ///
-    /// `span` begins on the jump's frame or after it. They are read with the tempo map and
-    /// the loop of this snapshot: a change of either that is queued to apply by then gives a
-    /// snapshot of its own first, or on the same frame.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tutti_music::MeterMap;
-    /// use tutti_tempo::TempoMap;
-    /// use tutti_timeline::{At, Command, Machine, Transport};
-    /// use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
-    ///
-    /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
-    /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
-    /// let mut machine = Machine::new(transport);
-    /// let seek = Command::Seek { to: Beat::new(8.0), at: At::Frame(Frame::new(500)) };
-    /// let stopped = machine.command(seek, Frame::ZERO)?.unwrap();
-    ///
-    /// let mut runs = stopped.runs_after_jump(Frame::new(500)..Frame::new(600)).unwrap();
-    /// assert_eq!(runs.next().unwrap().beat_at(Frame::new(500)), Beat::new(8.0));
-    /// # Ok::<(), tutti_timeline::CommandError>(())
-    /// ```
-    #[must_use]
-    pub fn runs_after_jump(&self, span: Range<Frame>) -> Option<Runs<'_>> {
-        let queued = self.queued()?;
-        let frame = queued.jump.frame?;
-        let beat = queued.jump.beat;
-        let anchor = queued.jump.rolls.then_some(Anchor {
-            since: frame,
-            from: beat,
-            region: self.loop_region(),
-        });
-        let seek = queued.moves.then_some(frame);
-        Some(Runs::of(self, anchor, beat, queued.roll_frame, seek, span))
-    }
 }
 
 impl<'a> Runs<'a> {
     fn new(transport: &'a Transport, span: Range<Frame>) -> Self {
         let anchor = transport.anchor();
-        let stopped = transport.stopped_beat();
-        let roll = transport.roll_frame();
-        let seek = transport.jumped_at();
-        Self::of(transport, anchor, stopped, roll, seek, span)
-    }
-
-    /// The runs of `span` for a position playing from `anchor`, or stopped on `stopped`, over
-    /// the maps of `transport`.
-    fn of(
-        transport: &'a Transport,
-        anchor: Option<Anchor>,
-        stopped: Beat,
-        roll: Option<Frame>,
-        seek: Option<Frame>,
-        span: Range<Frame>,
-    ) -> Self {
         let mut view = transport.tempo_map().view(transport.rate());
         let laps = anchor.and_then(|anchor| transport.laps(&mut view, anchor));
         Self {
@@ -269,12 +210,12 @@ impl<'a> Runs<'a> {
             view,
             anchor,
             laps,
-            stopped,
-            roll,
+            stopped: transport.stopped_beat(),
+            roll: transport.roll_frame(),
             next: span.start.get(),
             end: span.end.get().max(span.start.get()),
             first: None,
-            seek,
+            seek: transport.jumped_at(),
         }
     }
 

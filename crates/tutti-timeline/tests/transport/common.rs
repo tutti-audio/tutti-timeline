@@ -62,3 +62,31 @@ pub(crate) fn playing(transport: Transport, since: u64, from: f64) -> Transport 
         })
         .unwrap()
 }
+
+/// A queued start or seek: where to, on which frame, and
+/// whether the transport plays after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct QueuedJump {
+    pub(crate) beat: Beat,
+    pub(crate) frame: Frame,
+    pub(crate) rolls: bool,
+}
+
+/// The first of those queued in `transport`.
+pub(crate) fn queued_jump(transport: &Transport) -> Option<QueuedJump> {
+    let plays = |t: &Transport| matches!(t.playback(), Playback::Playing { .. });
+    let mut before = transport;
+    while let Some((frame, after)) = before.next_change() {
+        let stops = plays(before) && !plays(after);
+        let starts = !plays(before) && plays(after);
+        if starts || (before.locates() != after.locates() && !stops) {
+            return Some(QueuedJump {
+                beat: after.position_at(frame).beat,
+                frame,
+                rolls: plays(after),
+            });
+        }
+        before = after;
+    }
+    None
+}

@@ -1,6 +1,7 @@
 use crate::at::is_grid;
 use crate::grid::{LINE_TOLERANCE, line_after, line_at_or_before};
 use crate::loop_region::{LoopRegion, LoopTooShort};
+use alloc::sync::Arc;
 use tutti_music::{BarPosition, MeterMap};
 use tutti_tempo::{FRAME_TOLERANCE, TempoMap, TempoView, first_frame_at_or_after};
 use tutti_units::{Beat, BeatDuration, Bpm, Frame, FramesPerBeat, SampleRate, Samples, Seconds};
@@ -81,31 +82,11 @@ impl Locates {
     }
 }
 
-/// A start or a seek that is queued and has not taken effect, as
-/// [`Transport::pending_jump`] states it, so that a player can prepare for it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PendingJump {
-    /// The beat the position will be on.
-    pub beat: Beat,
-    /// The frame it takes effect on, or `None` while it has none: a beat, a grid line or a
-    /// bar line that playback does not reach.
-    pub frame: Option<Frame>,
-    /// Whether the transport rolls after it: a start does, and a seek does if the transport
-    /// is playing when it takes effect. With a [`frame`](Self::frame), what is queued to
-    /// apply on that frame or before is counted: a seek with a start on its frame rolls, and
-    /// a seek with a stop on its frame does not.
-    pub rolls: bool,
-}
-
-/// The [`PendingJump`] of a snapshot, with what its [`runs`](Transport::runs_after_jump) need
-/// to be those of the snapshot that applies it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Queued {
-    pub(crate) jump: PendingJump,
-    /// The [`roll_frame`](Transport::roll_frame) after it, if it has a frame and rolls.
-    pub(crate) roll_frame: Option<Frame>,
-    /// Whether the position moves on its frame.
-    pub(crate) moves: bool,
+/// A change queued after a snapshot: the frame it takes effect on, and the snapshot from there.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Change {
+    pub(crate) frame: Frame,
+    pub(crate) transport: Transport,
 }
 
 /// The reading of a transport at one frame.
@@ -184,8 +165,16 @@ pub struct NotFinite(pub Beat);
 /// and the [`Jumps`] count. Nothing in it changes: a [`Machine`](crate::Machine) makes the next
 /// one. Building one allocates; asking it a question does not.
 ///
+/// # Queued changes
+///
+/// A snapshot also holds the changes queued after it, each with its frame
+/// ([`next_change`](Self::next_change)). So a snapshot published once is enough for readers that
+/// are on different frames, as the nodes of a graph with latency compensation are: each takes the
+/// transport in force on its own frame ([`at`](Self::at)), and all of them change on the same
+/// frame.
+///
 /// While playing, a snapshot answers from its `since` frame on and reads an earlier frame as
-/// that one. The frames before it belong to the snapshot published before.
+/// that one.
 ///
 /// # Loops
 ///
@@ -218,8 +207,8 @@ pub struct NotFinite(pub Beat);
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transport {
-    tempo: TempoMap,
-    meter: MeterMap,
+    tempo: Arc<TempoMap>,
+    meter: Arc<MeterMap>,
     rate: SampleRate,
     max_block: Samples,
     playback: Playback,
@@ -231,7 +220,7 @@ pub struct Transport {
     /// The frame it last started to play from stopped.
     rolled_at: Option<Frame>,
     locates: Locates,
-    pending: Option<Queued>,
+    next: Option<Arc<Change>>,
 }
 
 /// The laps of a loop, in frames after the frame playback counts from.
@@ -305,8 +294,8 @@ impl Transport {
     #[must_use]
     pub fn new(tempo: TempoMap, meter: MeterMap, rate: SampleRate, max_block: Samples) -> Self {
         Self {
-            tempo,
-            meter,
+            tempo: Arc::new(tempo),
+            meter: Arc::new(meter),
             rate,
             max_block,
             playback: Playback::Stopped { beat: Beat::ZERO },
@@ -315,12 +304,12 @@ impl Transport {
             jumped_at: None,
             rolled_at: None,
             locates: Locates::default(),
-            pending: None,
+            next: None,
         }
     }
 
-    /// Returns this transport with `playback` in place of what it was doing, without counting a
-    /// jump. A playing one has its [`roll_frame`](Self::roll_frame) on its `since`.
+    /// Returns this transport with `playback` in place of what it was doing and nothing queued,
+    /// without counting a jump. A playing one has its [`roll_frame`](Self::roll_frame) on its `since`.
     ///
     /// # Errors
     ///
@@ -330,6 +319,7 @@ impl Transport {
         if !beat.get().is_finite() {
             return Err(NotFinite(beat));
         }
+        self.next = None;
         self.playback = playback;
         self.rolled_at = match playback {
             Playback::Stopped { .. } => None,
@@ -338,7 +328,7 @@ impl Transport {
         Ok(self)
     }
 
-    /// Returns this transport with the loop `region`, or with none.
+    /// Returns this transport with the loop `region`, or with none, and nothing queued.
     ///
     /// # Errors
     ///
@@ -348,6 +338,7 @@ impl Transport {
         if let Some(region) = region {
             self.check_loop(&self.tempo, region)?;
         }
+        self.next = None;
         self.loop_region = region;
         Ok(self)
     }
@@ -417,26 +408,61 @@ impl Transport {
         self.locates
     }
 
-    /// Returns the earliest queued start or seek, or `None` when the [`Machine`](crate::Machine)
-    /// that made this snapshot has none.
+    /// Returns the next queued change: the frame it takes effect on, and the transport in force
+    /// from that frame on. `None` when the [`Machine`](crate::Machine) that made this snapshot
+    /// has none queued that has a frame and changes anything.
     ///
-    /// It is the first, in the order they will apply, of the queued
-    /// [`Play`](crate::Command::Play)s that would start a stopped transport and
-    /// [`Seek`](crate::Command::Seek)s, and says where the position is once all that is due
-    /// on its frame has applied. One with no frame yet comes after every one that has
-    /// one. It is what the queue says under this snapshot: a command applied before it (a
-    /// tempo or meter change) can move it, and the snapshot that command makes says where to.
+    /// It is a change of any kind: a start, a stop, a seek, a loop, a tempo or a meter. The
+    /// commands that take effect on one frame are one change, and the transport it gives has the
+    /// change after it. A command that waits for a beat, a grid line or a bar line that playback
+    /// does not reach has no frame, and is not among them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_music::MeterMap;
+    /// use tutti_tempo::TempoMap;
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
+    ///
+    /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let mut machine = Machine::new(transport);
+    /// let seek = Command::Seek { to: Beat::new(8.0), at: At::Frame(Frame::new(500)) };
+    /// let transport = machine.command(seek, Frame::ZERO)?.unwrap();
+    ///
+    /// assert_eq!(transport.position_at(Frame::new(499)).beat, Beat::ZERO);
+    /// let (frame, after) = transport.next_change().unwrap();
+    /// assert_eq!(frame, Frame::new(500));
+    /// assert_eq!(after.position_at(frame).beat, Beat::new(8.0));
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     #[must_use]
-    pub fn pending_jump(&self) -> Option<PendingJump> {
-        self.pending.map(|queued| queued.jump)
+    pub fn next_change(&self) -> Option<(Frame, &Self)> {
+        self.next
+            .as_deref()
+            .map(|change| (change.frame, &change.transport))
     }
 
-    pub(crate) fn queued(&self) -> Option<Queued> {
-        self.pending
+    /// Returns the transport in force on `frame`: this one, or the one that the last queued
+    /// change on that frame or before makes ([`next_change`](Self::next_change)).
+    ///
+    /// The other methods read this transport as if nothing were queued.
+    #[must_use]
+    pub fn at(&self, frame: Frame) -> &Self {
+        let mut transport = self;
+        // There are at most `Machine::CAPACITY` changes.
+        while let Some((on, next)) = transport.next_change() {
+            if on > frame {
+                break;
+            }
+            transport = next;
+        }
+        transport
     }
 
-    pub(crate) fn set_queued(&mut self, pending: Option<Queued>) {
-        self.pending = pending;
+    pub(crate) fn set_next(&mut self, next: Option<Arc<Change>>) {
+        self.next = next;
     }
 
     /// Returns the loop, if one is set.
@@ -810,12 +836,12 @@ impl Transport {
 
     /// Replaces the tempo map, which the caller has checked against the loop.
     pub(crate) fn set_tempo(&mut self, tempo: TempoMap) {
-        self.tempo = tempo;
+        self.tempo = Arc::new(tempo);
     }
 
     /// Replaces the meter map.
     pub(crate) fn set_meter(&mut self, meter: MeterMap) {
-        self.meter = meter;
+        self.meter = Arc::new(meter);
     }
 
     pub(crate) fn stopped_beat(&self) -> Beat {
