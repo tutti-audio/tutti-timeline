@@ -1,5 +1,5 @@
 use crate::at::is_grid;
-use crate::grid::{LINE_TOLERANCE, bar_line_after, line_after, line_at_or_before};
+use crate::grid::{LINE_TOLERANCE, line_after, line_at_or_before};
 use crate::loop_region::{LoopRegion, LoopTooShort};
 use tutti_music::{BarPosition, MeterMap};
 use tutti_tempo::{FRAME_TOLERANCE, TempoMap, TempoView, first_frame_at_or_after};
@@ -562,7 +562,9 @@ impl Transport {
             .flatten()
             .flat_map(|beat| {
                 let first = self.meter.next_bar_line(beat);
-                [first, bar_line_after(&self.meter, first)]
+                // The line past it: the first at or after the next `f64`.
+                let past = Beat::new(first.get().next_up());
+                [first, self.meter.next_bar_line(past)]
             })
             .filter_map(|line| self.reaches(&mut view, anchor, line, from_frame))
             .min()

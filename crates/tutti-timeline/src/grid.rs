@@ -1,5 +1,4 @@
-//! The lines of a grid, multiples of a length counted from the meter change in force, and the
-//! bar lines past a given one.
+//! The lines of a grid, multiples of a length counted from the meter change in force.
 
 use tutti_music::MeterMap;
 use tutti_units::{Beat, BeatDuration};
@@ -26,19 +25,6 @@ pub(crate) fn line_after(meter: &MeterMap, grid: BeatDuration, beat: Beat) -> Be
     match meter.change_after(beat) {
         Some(change) if line.get() >= change.get() - LINE_TOLERANCE => change,
         _ => line,
-    }
-}
-
-/// Returns the bar line after `line`, which is one.
-///
-/// [`MeterMap::next_bar_line`] reads a beat just past a line as on it, so it is asked a notated
-/// beat on, which is inside the bar `line` starts or on its end. A change of signature closer
-/// than that is the next line.
-pub(crate) fn bar_line_after(meter: &MeterMap, line: Beat) -> Beat {
-    let next = meter.next_bar_line(line + meter.signature_at(line).beat_length());
-    match meter.change_after(line) {
-        Some(change) if change < next => change,
-        _ => next,
     }
 }
 
