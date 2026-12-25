@@ -83,9 +83,6 @@ pub enum Command {
     /// several meter maps the last stands, and a tempo map and a meter map do not affect each
     /// other. A meter change timed by [`At::NextBar`] or
     /// [`At::NextGrid`] is itself due on a line of the map it replaces.
-    ///
-    /// Applying it frees the map it replaces, on the thread that calls
-    /// [`Machine::advance`](crate::Machine::advance).
     Meter {
         /// The new map.
         map: MeterMap,

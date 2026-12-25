@@ -107,7 +107,8 @@ impl Machine {
         }
     }
 
-    /// Returns the snapshot in force.
+    /// Returns the snapshot in force where [`advance`](Self::advance) was called for last, with the
+    /// changes queued after it.
     #[must_use]
     pub fn transport(&self) -> &Transport {
         &self.transport
@@ -186,7 +187,9 @@ impl Machine {
     ///
     /// `now` is the first frame that not every reader has rendered, as the type's documentation
     /// says. What a reader hears does not depend on when this is called: the snapshot before held
-    /// the same changes.
+    /// the same changes. What [`command`](Self::command) accepts does: a command stays
+    /// [pending](Self::pending), with its place in the queue and its loop or tempo map to check
+    /// others against, until this passes its frame.
     pub fn advance(&mut self, now: Frame) -> Option<&Transport> {
         let queued = self.pending.len();
         let mut changed = false;

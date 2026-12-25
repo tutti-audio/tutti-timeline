@@ -269,3 +269,60 @@ fn a_span_is_cut_at_each_queued_change() {
         assert_eq!(pieces, cuts.count() + usize::from(!span.is_empty()));
     }
 }
+
+/// The commands of one frame apply in the order given, and are one change.
+#[test]
+fn commands_on_one_frame_are_one_change_in_the_order_given() {
+    let stopped = |to| Playback::Stopped { beat: beat(to) };
+    let plays = |from| Playback::Playing {
+        since: frame(500),
+        from: beat(from),
+    };
+    let at = on(500);
+    for (machine, commands, want) in [
+        (
+            rolling(),
+            [seek(8.0, at), stop(StopMode::Stop, at)],
+            stopped(0.0),
+        ),
+        (
+            rolling(),
+            [seek(8.0, at), stop(StopMode::Pause, at)],
+            stopped(8.0),
+        ),
+        (
+            rolling(),
+            [stop(StopMode::Stop, at), seek(8.0, at)],
+            stopped(8.0),
+        ),
+        (still(), [play(at), seek(8.0, at)], plays(8.0)),
+        (still(), [seek(8.0, at), play(at)], plays(8.0)),
+    ] {
+        let machine = given(machine, &commands);
+        let transport = machine.transport();
+        assert_eq!(changes(transport), [500], "{commands:?}");
+        let after = transport.at(frame(500));
+        assert_eq!(after.playback(), want, "{commands:?}");
+        assert_eq!(after.change_count(), 2, "{commands:?}");
+    }
+}
+
+/// A command that a change makes due on the frame of that change is of the same change, and a span
+/// cut there has no empty piece.
+#[test]
+fn what_a_change_makes_due_on_its_frame_is_of_it() {
+    let commands = [play(on(500)), seek(8.0, At::Beat(beat(0.0)))];
+    let machine = given(still(), &commands);
+    let transport = machine.transport();
+    assert_eq!(changes(transport), [500]);
+    assert_eq!(transport.at(frame(500)).change_count(), 2);
+    assert_eq!(
+        transport.at(frame(500)).position_at(frame(500)).beat,
+        beat(8.0)
+    );
+    let pieces: Vec<_> = transport
+        .spans(frame(0)..frame(1_000))
+        .map(|(span, _)| span)
+        .collect();
+    assert_eq!(pieces, [frame(0)..frame(500), frame(500)..frame(1_000)]);
+}

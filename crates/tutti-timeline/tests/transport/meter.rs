@@ -172,14 +172,14 @@ fn a_queued_stop_takes_the_new_line_in_a_tempo_ramp() {
 fn pending(at: f64, on: u64) -> Option<QueuedJump> {
     Some(QueuedJump {
         beat: beat(at),
-        frame: (frame(on)),
+        frame: frame(on),
         rolls: true,
     })
 }
 
 /// A queued meter change moves the frame of what waits for a line after it.
 #[test]
-fn a_pending_jump_is_restated_under_the_new_map() {
+fn a_queued_jump_is_restated_under_the_new_map() {
     let seek = Command::Seek {
         to: beat(9.0),
         at: At::NextGrid(length(4.0)),

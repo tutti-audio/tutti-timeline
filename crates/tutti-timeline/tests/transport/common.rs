@@ -72,7 +72,7 @@ pub(crate) struct QueuedJump {
     pub(crate) rolls: bool,
 }
 
-/// The first of those queued in `transport`.
+/// The first of those queued in `transport`. A stop is none, one that moves the position included.
 pub(crate) fn queued_jump(transport: &Transport) -> Option<QueuedJump> {
     let plays = |t: &Transport| matches!(t.playback(), Playback::Playing { .. });
     let mut before = transport;

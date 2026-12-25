@@ -95,7 +95,7 @@ fn a_seek_at_a_beat_while_stopped_waits_for_a_start() {
 }
 
 #[test]
-fn the_earliest_start_or_seek_is_the_one_stated() {
+fn the_earliest_start_or_seek_is_the_next_one() {
     let mut machine = rolling();
     assert_eq!(
         give(&mut machine, seek(1.0, on(500)), 0),

@@ -48,7 +48,7 @@ pub struct NoSuchClip(pub usize);
 ///
 /// let (to, now) = (Beat::new(16.0), Frame::new(0));
 /// machine.command(Command::Seek { to, at: At::NextBlock }, now)?;
-/// let count = machine.advance(now).unwrap().locates();
+/// let count = machine.transport().at(now).locates();
 ///
 /// let mut locate = Locate::new(count, to, 2, now, Some(Samples::new(96_000)));
 /// locate.report(0, Some(count))?;

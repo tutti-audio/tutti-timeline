@@ -417,7 +417,8 @@ impl Transport {
     ///
     /// The commands applied on one frame count one each, and those that changed nothing do not. A
     /// reader that has rendered a frame under one count, and later finds a higher one in force on
-    /// it, was told of a change too late.
+    /// it, was told of a change too late. An equal one does not show that nothing came late: a late
+    /// change can leave a queued one with nothing to change.
     #[must_use]
     pub fn change_count(&self) -> u64 {
         self.changes

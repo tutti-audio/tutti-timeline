@@ -271,12 +271,12 @@ fn a_queued_stop_follows_a_change_of_tempo() {
 }
 
 #[test]
-fn a_pending_jump_for_the_next_bar_is_restated_under_the_new_meter() {
+fn a_queued_jump_for_the_next_bar_is_restated_under_the_new_meter() {
     let waltz = meter(&[(0.0, 3, 4)]);
     let pending = |to: f64, on: u64| {
         Some(QueuedJump {
             beat: Beat::new(to),
-            frame: (frame(on)),
+            frame: frame(on),
             rolls: true,
         })
     };

@@ -61,10 +61,10 @@ So an app needs two frames, both of which its graph gives:
 - `Machine::command` takes the first frame that no node has rendered: the frames rendered, and
   the graph's output latency after them, and what is rendered before the snapshot is published. A
   change from there on is in time for every node.
-- `Machine::advance` takes the frames rendered. It only forgets the past, so nothing depends on
-  when it is called.
+- `Machine::advance` takes the frames rendered. It forgets the past and makes room in the queue.
+  No reader hears when it is called.
 
-A command that waits for a beat or a bar line that playback does not reach has no frame, and is
+A command that waits for a beat, a grid line or a bar line that playback does not reach has no frame, and is
 in no snapshot until another change gives it one.
 
 ## Runs
