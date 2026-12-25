@@ -90,6 +90,22 @@ pub struct PendingJump {
     /// The frame it takes effect on, or `None` while it has none: a beat, a grid line or a
     /// bar line that playback does not reach.
     pub frame: Option<Frame>,
+    /// Whether the transport rolls after it: a start does, and a seek does if the transport
+    /// is playing when it takes effect. With a [`frame`](Self::frame), what is queued to
+    /// apply on that frame or before is counted: a seek with a start on its frame rolls, and
+    /// a seek with a stop on its frame does not.
+    pub rolls: bool,
+}
+
+/// The [`PendingJump`] of a snapshot, with what its [`runs`](Transport::runs_after_jump) need
+/// to be those of the snapshot that applies it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Queued {
+    pub(crate) jump: PendingJump,
+    /// The [`roll_frame`](Transport::roll_frame) after it, if it has a frame and rolls.
+    pub(crate) roll_frame: Option<Frame>,
+    /// Whether the position moves on its frame.
+    pub(crate) moves: bool,
 }
 
 /// The reading of a transport at one frame.
@@ -215,7 +231,7 @@ pub struct Transport {
     /// The frame it last started to play from stopped.
     rolled_at: Option<Frame>,
     locates: Locates,
-    pending: Option<PendingJump>,
+    pending: Option<Queued>,
 }
 
 /// The laps of a loop, in frames after the frame playback counts from.
@@ -406,15 +422,20 @@ impl Transport {
     ///
     /// It is the first, in the order they will apply, of the queued
     /// [`Play`](crate::Command::Play)s that would start a stopped transport and
-    /// [`Seek`](crate::Command::Seek)s. One with no frame yet comes after every one that has
+    /// [`Seek`](crate::Command::Seek)s, and says where the position is once all that is due
+    /// on its frame has applied. One with no frame yet comes after every one that has
     /// one. It is what the queue says under this snapshot: a command applied before it (a
     /// tempo or meter change) can move it, and the snapshot that command makes says where to.
     #[must_use]
     pub fn pending_jump(&self) -> Option<PendingJump> {
+        self.pending.map(|queued| queued.jump)
+    }
+
+    pub(crate) fn queued(&self) -> Option<Queued> {
         self.pending
     }
 
-    pub(crate) fn set_pending_jump(&mut self, pending: Option<PendingJump>) {
+    pub(crate) fn set_queued(&mut self, pending: Option<Queued>) {
         self.pending = pending;
     }
 

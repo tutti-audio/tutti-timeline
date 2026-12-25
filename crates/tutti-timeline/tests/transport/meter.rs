@@ -173,6 +173,7 @@ fn pending(at: f64, on: u64) -> Option<PendingJump> {
     Some(PendingJump {
         beat: beat(at),
         frame: Some(frame(on)),
+        rolls: true,
     })
 }
 

@@ -239,6 +239,7 @@ fn a_loop_with_no_bar_line_keeps_the_command_waiting() {
         let waiting = Some(PendingJump {
             beat: beat(1.0),
             frame: None,
+            rolls: true,
         });
         assert_eq!(machine.transport().pending_jump(), waiting);
         give(&mut machine, change, 1);
@@ -281,6 +282,7 @@ fn a_pending_jump_for_the_next_bar_is_restated_under_the_new_meter() {
         Some(PendingJump {
             beat: Beat::new(to),
             frame: Some(frame(on)),
+            rolls: true,
         })
     };
     for (command, machine, to) in [

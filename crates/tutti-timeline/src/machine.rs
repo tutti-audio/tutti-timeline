@@ -1,7 +1,7 @@
 use crate::at::At;
 use crate::command::{Command, CommandError, StopMode};
 use crate::loop_region::LoopTooShort;
-use crate::transport::{PendingJump, Playback, Transport};
+use crate::transport::{PendingJump, Playback, Queued, Transport};
 use arrayvec::ArrayVec;
 use tutti_units::{Beat, Frame};
 
@@ -87,7 +87,7 @@ impl Machine {
             Playback::Playing { since, from, .. } => (since, from),
         };
         // A new machine has nothing queued.
-        transport.set_pending_jump(None);
+        transport.set_queued(None);
         Self {
             transport,
             pending: ArrayVec::new(),
@@ -201,13 +201,13 @@ impl Machine {
     /// changed it.
     fn restate(&mut self) -> bool {
         let next = self.next_jump();
-        let changed = next != self.transport.pending_jump();
-        self.transport.set_pending_jump(next);
+        let changed = next != self.transport.queued();
+        self.transport.set_queued(next);
         changed
     }
 
     /// The first queued command that will start playback or seek, in the order they apply.
-    fn next_jump(&self) -> Option<PendingJump> {
+    fn next_jump(&self) -> Option<Queued> {
         // As `apply_due` orders what is due together: by the frame named, then as given.
         let mut queue: ArrayVec<(Frame, usize, Frame), CAPACITY> = self
             .pending
@@ -230,44 +230,81 @@ impl Machine {
             Playback::Stopped { beat } => Some(beat),
             Playback::Playing { .. } => None,
         };
+        let mut roll_frame = self.transport.roll_frame();
+        let mut play_start = self.play_start;
+        // The start or seek found: its frame, the beat it seeks to and whether it moves.
+        let mut found = None;
+        let mut target = None;
+        let mut moves = false;
         for &(_, index, frame) in &queue {
+            // What applies with the one found still says where it leaves the transport.
+            if found.is_some_and(|on| frame > on) {
+                continue;
+            }
             match self.pending[index].command {
                 Command::Play { .. } => {
                     if let Some(beat) = stopped {
-                        return Some(PendingJump {
-                            beat,
-                            frame: Some(frame),
-                        });
+                        play_start = beat;
+                        target = target.or(stopped);
+                        stopped = None;
+                        roll_frame = Some(frame);
+                        found = found.or(Some(frame));
                     }
                 }
                 Command::Seek { to, .. } => {
-                    return Some(PendingJump {
-                        beat: to,
-                        frame: Some(frame),
-                    });
+                    target = Some(to);
+                    stopped = stopped.map(|_| to);
+                    moves = true;
+                    found = found.or(Some(frame));
                 }
                 Command::Stop { mode, .. } => {
-                    stopped = Some(match mode {
+                    let here = match (stopped, target) {
+                        (Some(beat), _) => beat,
+                        (None, Some(to)) if moves => to,
+                        (None, _) => self.transport.position_at(frame).beat,
+                    };
+                    let to = match mode {
                         StopMode::Stop => Beat::ZERO,
-                        StopMode::Pause => {
-                            stopped.unwrap_or_else(|| self.transport.position_at(frame).beat)
-                        }
-                        StopMode::ReturnToStart => self.play_start,
-                    });
+                        StopMode::Pause => here,
+                        StopMode::ReturnToStart => play_start,
+                    };
+                    // Only a stop on the frame found moves the position there.
+                    moves = found.is_some() && (moves || to != here);
+                    stopped = Some(to);
+                    roll_frame = None;
                 }
                 Command::Loop { .. } | Command::Tempo { .. } | Command::Meter { .. } => {}
             }
+        }
+        if let (Some(frame), Some(target)) = (found, target) {
+            return Some(Queued {
+                jump: PendingJump {
+                    beat: stopped.unwrap_or(target),
+                    frame: Some(frame),
+                    rolls: stopped.is_none(),
+                },
+                roll_frame,
+                moves,
+            });
         }
         // What has no frame yet.
         self.pending
             .iter()
             .filter(|p| self.due(p).is_none())
             .find_map(|p| match p.command {
-                Command::Seek { to, .. } => Some(to),
-                Command::Play { .. } => stopped,
+                Command::Seek { to, .. } => Some((to, stopped.is_none())),
+                Command::Play { .. } => stopped.map(|beat| (beat, true)),
                 _ => None,
             })
-            .map(|beat| PendingJump { beat, frame: None })
+            .map(|(beat, rolls)| Queued {
+                jump: PendingJump {
+                    beat,
+                    frame: None,
+                    rolls,
+                },
+                roll_frame: None,
+                moves: false,
+            })
     }
 
     /// Applies the commands due under the snapshot in force, and says whether it changed.

@@ -6,10 +6,11 @@ use tutti_timeline::{
 };
 use tutti_units::Samples;
 
-fn pending(at: f64, on: Option<u64>) -> Option<PendingJump> {
+fn pending(at: f64, on: Option<u64>, rolls: bool) -> Option<PendingJump> {
     Some(PendingJump {
         beat: beat(at),
         frame: on.map(frame),
+        rolls,
     })
 }
 
@@ -67,10 +68,13 @@ fn a_queued_play_is_stated_and_follows_a_tempo_change() {
     let start = At::NextGrid(length(4.0));
     assert_eq!(
         give(&mut machine, play(start), 1_000),
-        pending(0.0, Some(96_000))
+        pending(0.0, Some(96_000), true)
     );
     machine.command(retempo(60.0), frame(1_000)).unwrap();
-    assert_eq!(advance(&mut machine, 1_000), pending(0.0, Some(192_000)));
+    assert_eq!(
+        advance(&mut machine, 1_000),
+        pending(0.0, Some(192_000), true)
+    );
     assert_eq!(advance(&mut machine, 192_000), None);
 }
 
@@ -82,10 +86,13 @@ fn a_queued_seek_is_stated_and_follows_a_tempo_change() {
     let at = At::Beat(beat(4.0));
     assert_eq!(
         give(&mut machine, seek(16.0, at), 0),
-        pending(16.0, Some(96_000))
+        pending(16.0, Some(96_000), true)
     );
     machine.command(retempo(60.0), frame(24_000)).unwrap();
-    assert_eq!(advance(&mut machine, 24_000), pending(16.0, Some(168_000)));
+    assert_eq!(
+        advance(&mut machine, 24_000),
+        pending(16.0, Some(168_000), true)
+    );
     assert_eq!(advance(&mut machine, 168_000), None);
 }
 
@@ -93,13 +100,13 @@ fn a_queued_seek_is_stated_and_follows_a_tempo_change() {
 fn a_seek_at_a_beat_while_stopped_has_a_target_and_no_frame() {
     let mut machine = Machine::new(stopped(tempo(120.0)));
     let waiting = seek(8.0, At::Beat(beat(2.0)));
-    assert_eq!(give(&mut machine, waiting, 0), pending(8.0, None));
+    assert_eq!(give(&mut machine, waiting, 0), pending(8.0, None, false));
     // One with a frame comes first, though given later.
     assert_eq!(
         give(&mut machine, play(on(500)), 0),
-        pending(0.0, Some(500))
+        pending(0.0, Some(500), true)
     );
-    assert_eq!(advance(&mut machine, 500), pending(8.0, Some(48_500)));
+    assert_eq!(advance(&mut machine, 500), pending(8.0, Some(48_500), true));
 }
 
 #[test]
@@ -107,18 +114,18 @@ fn the_earliest_start_or_seek_is_the_one_stated() {
     let mut machine = rolling();
     assert_eq!(
         give(&mut machine, seek(1.0, on(500)), 0),
-        pending(1.0, Some(500))
+        pending(1.0, Some(500), true)
     );
     assert_eq!(
         give(&mut machine, seek(2.0, on(300)), 0),
-        pending(2.0, Some(300))
+        pending(2.0, Some(300), true)
     );
     assert_eq!(
         give(&mut machine, seek(3.0, on(700)), 0),
-        pending(2.0, Some(300))
+        pending(2.0, Some(300), true)
     );
-    assert_eq!(advance(&mut machine, 300), pending(1.0, Some(500)));
-    assert_eq!(advance(&mut machine, 500), pending(3.0, Some(700)));
+    assert_eq!(advance(&mut machine, 300), pending(1.0, Some(500), true));
+    assert_eq!(advance(&mut machine, 500), pending(3.0, Some(700), true));
     assert_eq!(advance(&mut machine, 700), None);
 }
 
@@ -139,11 +146,14 @@ fn a_queued_play_starts_where_the_stops_before_it_leave_the_position() {
         assert_eq!(give(&mut machine, play(on(48_000)), 100), None, "{mode:?}");
         assert_eq!(
             give(&mut machine, stop(mode, on(24_000)), 100),
-            pending(to, Some(48_000)),
+            pending(to, Some(48_000), true),
             "{mode:?}"
         );
         // And it is where the play does start.
-        assert_eq!(advance(&mut machine, 24_000), pending(to, Some(48_000)));
+        assert_eq!(
+            advance(&mut machine, 24_000),
+            pending(to, Some(48_000), true)
+        );
         let started = machine.advance(frame(48_000)).unwrap();
         assert_eq!(started.position_at(frame(48_000)).beat, beat(to));
     }
@@ -154,7 +164,7 @@ fn a_new_machine_states_nothing_queued() {
     let mut machine = rolling();
     machine.command(seek(2.0, on(500)), frame(0)).unwrap();
     let snapshot = machine.transport().clone();
-    assert_eq!(snapshot.pending_jump(), pending(2.0, Some(500)));
+    assert_eq!(snapshot.pending_jump(), pending(2.0, Some(500), true));
     assert_eq!(Machine::new(snapshot).transport().pending_jump(), None);
 }
 
