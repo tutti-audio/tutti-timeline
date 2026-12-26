@@ -144,7 +144,8 @@
 //! given [two frame numbers](Machine#the-two-frames).
 //!
 //! The tempo and meter maps come from [`tutti_tempo`] and [`tutti_music`], and the units such as
-//! [`Frame`](tutti_units::Frame) from [`tutti_units`]. All three are re-exported.
+//! [`Frame`](tutti_units::Frame) from [`tutti_units`]. All three are re-exported. So is [`bytemuck`],
+//! whose `Pod` (plain old data) [`HostSnapshot`] implements.
 //!
 //! # Crate features
 //!
@@ -170,6 +171,8 @@ mod runs;
 mod time_map;
 mod transport;
 
+/// Its `Pod` and `Zeroable` are what [`HostSnapshot`] implements.
+pub use bytemuck;
 pub use tutti_music;
 pub use tutti_tempo;
 pub use tutti_units;
