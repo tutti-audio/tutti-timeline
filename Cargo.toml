@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 # Equals the pinned development toolchain in `rust-toolchain.toml`.
 rust-version = "1.100"
-description = "The playback state of an audio timeline as plain values, and the sans-IO state machine that changes it on exact frames"
+description = "Play, stop, seek, loop and change the tempo of a song at exact moments"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tutti-audio/tutti-timeline"
 readme = "README.md"

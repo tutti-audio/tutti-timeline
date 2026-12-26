@@ -9,10 +9,10 @@ use tutti_units::{Beat, BeatDuration, Bpm, Frame, SampleRate, Samples};
 /// tempo, and twice the step of the coarsest position a plugin format has (2^-31 of a beat).
 const ROUNDING: f64 = 1e-9;
 
-/// What a host says of its transport at the start of a block.
+/// What a host, such as a DAW running your plugin, says about its transport at the start of a block.
 ///
-/// A `beat`, `tempo` or `signature` that is `None` is one the host leaves out:
-/// [`HostTransport::update`] keeps what it had, and a position left out moves on at the tempo.
+/// A `beat`, `tempo` or `signature` left as `None` is one the host does not give.
+/// [`HostTransport::update`] keeps the last value, and a missing position moves on at the tempo.
 ///
 /// # Examples
 ///
@@ -30,55 +30,33 @@ const ROUNDING: f64 = 1e-9;
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HostPosition {
-    /// Whether the position moves.
+    /// Whether the song is playing.
     pub playing: bool,
-    /// The song position on the block's first frame.
+    /// The position, in beats, on the block's first frame.
     pub beat: Option<Beat>,
     /// The tempo there.
     pub tempo: Option<Bpm>,
     /// The time signature there.
     pub signature: Option<TimeSignature>,
-    /// The beat the current bar starts on. When it is `None` the bar lines stay, and those of a new
-    /// signature are counted from beat 0.
+    /// The beat on which the current bar starts.
+    ///
+    /// With `None` the bar lines stay where they are, and those of a new signature are counted from
+    /// beat 0.
     pub bar_start: Option<Beat>,
     /// The loop, or `None` when the host is not looping.
     pub loop_region: Option<LoopRegion>,
 }
 
-/// A [`Transport`] that follows a host, which says where it is at the start of each block.
+/// A [`Transport`] that follows a plugin host, which says where it is at the start of each block.
 ///
-/// A [`Machine`](crate::Machine) decides what its transport does. A plugin does not: its host
-/// calls it with the position and the tempo of each block, on the audio thread. Call
-/// [`update`](Self::update) with them before the block is rendered, and read the
+/// A [`Machine`](crate::Machine) decides what its transport does. A plugin cannot: its host calls
+/// it with the position and tempo of each block, on the audio thread. Call
+/// [`update`](Self::update) with them before rendering the block, then read the
 /// [`transport`](Self::transport).
 ///
-/// # What counts as a jump
-///
-/// The position a block starts on is compared with where the last block's tempo takes it. A
-/// host that plays on changes nothing: the transport stays the same, to the bit. During a tempo
-/// ramp the position is between where the old tempo and the new one take it, which is playing on
-/// as well. A position more than a frame outside of that is a seek, and counts in
-/// [`Position::jumps`](crate::Position::jumps) and [`Transport::locates`].
-///
-/// A host that loops goes back to the loop's start by itself, and the transport wraps there too,
-/// on the frame it works out. The two may be a frame apart and are one jump.
-///
-/// # What a transport made this way does not say
-///
-/// The tempo and the signature are those of the current block, for all of the song: a change that
-/// is coming is not known before the host says it. Bars are numbered from beat 0 in the current
-/// signature, which is not the host's number once the signature has changed in the song. When no bar
-/// line is on beat 0, a bar starts there all the same and lasts to the first one. A loop
-/// shorter than the largest block is left out, and each return of the host to its start is a
-/// jump.
-///
-/// # Real time
-///
-/// [`update`](Self::update), [`snapshot`](Self::snapshot) and [`restore`](Self::restore) neither
-/// allocate nor free, unless a clone of the [`transport`](Self::transport) is alive, which shares its maps. Creating one
-/// and cloning one allocate; a clone shares nothing with the original.
-///
 /// # Examples
+///
+/// A host plays on, then jumps back:
 ///
 /// ```
 /// use tutti_timeline::{HostPosition, HostTransport};
@@ -93,7 +71,7 @@ pub struct HostPosition {
 /// };
 /// assert!(host.update(Frame::ZERO, position));
 ///
-/// // At 120 BPM and 48 kHz, 24 000 frames are a beat: 480 are 0.02 beats. The host played on.
+/// // 24 000 frames are a beat, so 480 frames later the host is at beat 8.02: it played on.
 /// position.beat = Some(Beat::new(8.02));
 /// assert!(!host.update(Frame::new(480), position));
 ///
@@ -105,6 +83,37 @@ pub struct HostPosition {
 /// assert_eq!(there.beat, Beat::new(4.0));
 /// assert_ne!(there.jumps, before);
 /// ```
+///
+/// # What counts as a jump
+///
+/// The position a block starts on is compared with where the last block's tempo would take it. A
+/// host that simply plays on changes nothing, and the transport stays exactly the same.
+///
+/// During a tempo ramp the position lies between where the old and new tempo would take it, which
+/// is also playing on. A position more than a frame outside that is a seek. It counts in
+/// [`Position::jumps`](crate::Position::jumps) and [`Transport::locates`].
+///
+/// A looping host goes back to the start by itself, and the transport wraps there too, on the
+/// frame it works out. The two may be a frame apart, and count as one jump.
+///
+/// # What a host does not say
+///
+/// The tempo and signature are those of the current block, used for the whole song: a change to
+/// come is unknown until the host says it.
+///
+/// Bars are numbered from beat 0 in the current signature, which differs from the host's numbers
+/// once the signature has changed in the song. If no bar line falls on beat 0, a bar starts there
+/// anyway and lasts to the first line.
+///
+/// A loop shorter than the largest block is ignored, and each return of the host to its start is
+/// a jump.
+///
+/// # Real time
+///
+/// [`update`](Self::update), [`snapshot`](Self::snapshot) and [`restore`](Self::restore) do not
+/// allocate or free, so they are safe on the audio thread. That stops being true while you keep a
+/// clone of the [`transport`](Self::transport), which shares its maps. Creating or cloning a
+/// `HostTransport` allocates, and a clone shares nothing with the original.
 #[derive(Debug)]
 pub struct HostTransport {
     transport: Transport,
@@ -117,8 +126,8 @@ pub struct HostTransport {
 impl HostTransport {
     /// Creates a transport stopped on beat 0, at 120 BPM and in 4/4 until the host says otherwise.
     ///
-    /// `rate` is the rate of the engine's frames and `max_block` the most frames it renders in one
-    /// block, which is the shortest a loop may be.
+    /// `rate` is the sample rate. `max_block` is the most frames rendered at once, which is also the
+    /// shortest a loop may be.
     #[must_use]
     pub fn new(rate: SampleRate, max_block: Samples) -> Self {
         let tempo = TempoMap::constant(const { Bpm::new(120.0).unwrap() });
@@ -137,11 +146,10 @@ impl HostTransport {
         &self.transport
     }
 
-    /// Takes what the host says of the block that starts on `frame`, and returns whether that
-    /// changed the transport.
+    /// Takes what the host says about the block that starts on `frame`.
     ///
-    /// `frame` is the engine's, and does not go back. A `beat` or `bar_start` that is NaN or
-    /// infinite is taken as left out.
+    /// Returns `true` if that changed the transport. `frame` is your engine's frame count and must not
+    /// go backwards. A `beat` or `bar_start` that is NaN or infinite counts as missing.
     pub fn update(&mut self, frame: Frame, host: HostPosition) -> bool {
         let bar_start = host.bar_start.filter(|beat| beat.get().is_finite());
         let moved = self.follow(frame, &host);
@@ -316,10 +324,10 @@ impl HostTransport {
         }
     }
 
-    /// Takes the state `snapshot` was made of. When both were created with the same rate and largest
-    /// block, their transports are then equal.
+    /// Takes over the state that `snapshot` was made from.
     ///
-    /// With it each reader of one host keeps a transport of its own, which nothing else changes
+    /// If both were created with the same sample rate and largest block, their transports are then
+    /// equal. This way each reader of one host has a transport of its own, which nothing else changes
     /// while it reads.
     pub fn restore(&mut self, snapshot: &HostSnapshot) {
         // A snapshot holds what `snapshot` wrote, so none of the values is out of its range.
@@ -357,7 +365,7 @@ impl HostTransport {
 }
 
 impl Clone for HostTransport {
-    /// Another one in the same state, with maps of its own.
+    /// Returns another one in the same state, with maps of its own.
     fn clone(&self) -> Self {
         let mut clone = Self::new(self.transport.sample_rate(), self.transport.max_block());
         clone.restore(&self.snapshot());
@@ -367,10 +375,10 @@ impl Clone for HostTransport {
 
 /// The state of a [`HostTransport`] as plain data of a fixed size.
 ///
-/// It goes through anything that carries [`Pod`] values, such as a sequence lock, from the
-/// thread that [updates](HostTransport::update) the transport to one that
-/// [restores](HostTransport::restore) it. Only the crate's own revision reads what it wrote: it is
-/// no format to save.
+/// It goes through anything that carries [`Pod`] (plain old data) values, such as a sequence
+/// lock: from the thread that [updates](HostTransport::update) a transport to one that
+/// [restores](HostTransport::restore) it. Only the same revision of this crate can read it, so do
+/// not save it to a file.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct HostSnapshot {

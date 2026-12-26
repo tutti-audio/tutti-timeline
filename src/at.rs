@@ -2,17 +2,11 @@ use tutti_units::{Beat, BeatDuration, Frame};
 
 /// When a command takes effect.
 ///
-/// Every command says when; "as soon as possible" is [`NextBlock`](Self::NextBlock), a choice
-/// the caller writes and not a default.
-///
-/// A time already past when the command is given is not dropped: the command takes effect on the
-/// first frame it can, the one it is given for, and is counted as late
-/// ([`Machine::late_commands`](crate::Machine::late_commands)).
-///
-/// With the `serde` feature an `At` reads and writes as its variant. Reading refuses a beat or
-/// a grid that is NaN or infinite, and a grid that is not longer than zero.
+/// Every command says when. For "as soon as possible", use [`NextBlock`](Self::NextBlock).
 ///
 /// # Examples
+///
+/// A frame or a beat converts into an `At`:
 ///
 /// ```
 /// use tutti_timeline::At;
@@ -21,42 +15,59 @@ use tutti_units::{Beat, BeatDuration, Frame};
 /// assert_eq!(At::from(Frame::new(48_000)), At::Frame(Frame::new(48_000)));
 /// assert_eq!(At::from(Beat::new(2.5)), At::Beat(Beat::new(2.5)));
 /// ```
+///
+/// # Times that have passed
+///
+/// A command whose time has passed is not dropped. It takes effect on the first frame it can, and
+/// [`Machine::late_commands`](crate::Machine::late_commands) counts it.
+///
+/// # Saving
+///
+/// With the `serde` feature an `At` reads and writes as its variant. Reading refuses a beat that
+/// is NaN or infinite, and a grid that is not a finite length above zero.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "AtRepr", into = "AtRepr"))]
 pub enum At {
-    /// A position on the engine's frame clock.
+    /// On a frame of the audio: 48 000 frames are a second at 48 kHz.
     Frame(Frame),
-    /// A song position, resolved against the transport: it has a frame only while the
-    /// transport plays, and a change of tempo or loop before it moves that frame.
+    /// At a position in the song, counted in beats.
+    ///
+    /// It has a frame only while the transport plays. A change of tempo or loop before it moves that
+    /// frame.
     Beat(Beat),
-    /// The next multiple of this length: a quantized start, such as "the next sixteenth". See
-    /// [`Transport::next_grid_frame`](crate::Transport::next_grid_frame) for where the
-    /// multiples are counted from. The length is in beats and a change of signature does not
-    /// change it: for bars, name [`NextBar`](Self::NextBar).
+    /// On the next multiple of a length in beats, such as the next sixteenth note.
+    ///
+    /// [`Transport::next_grid_frame`](crate::Transport::next_grid_frame) says where the multiples are
+    /// counted from. A change of time signature does not change the length. For bars, use
+    /// [`NextBar`](Self::NextBar).
     NextGrid(BeatDuration),
-    /// The next bar line of the meter in force: "start on the next bar". The lines are those of
-    /// [`MeterMap::next_bar_line`](tutti_music::MeterMap::next_bar_line), each as long after the
-    /// one before as its signature's bar, and each change of signature one of them. They move
-    /// with a change of meter, and their frames with one of tempo or loop.
+    /// On the next bar line: "start on the next bar".
     ///
-    /// On the frame a line is read on, it is that frame, as a line of
-    /// [`NextGrid`](Self::NextGrid) is; a frame later it is the next line.
+    /// The lines are those of
+    /// [`MeterMap::next_bar_line`](tutti_music::MeterMap::next_bar_line). Each comes one bar of the
+    /// time signature after the one before, and each change of signature is a line too. A change of
+    /// meter moves the lines. A change of tempo or loop moves their frames.
     ///
-    /// Before beat 0 the first signature's bars go on backwards. While the transport is stopped
-    /// the bars are counted on the engine's clock, as `NextGrid`'s grid is: the song laid from
-    /// frame 0 by the tempo map, without the loop, wherever the position stays.
+    /// On the exact frame of a line, it is that frame. One frame later, it is the next line. The same
+    /// holds for [`NextGrid`](Self::NextGrid).
     ///
-    /// Under a loop the lines are those playback reaches: the region's start counts and its end
-    /// does not. A loop shorter than a bar with a line inside it reaches that line once a lap. A
-    /// loop with no bar line inside it has none once the lines before it have passed: the
-    /// command waits, without a [deadline](crate::Machine::deadline), until a change of loop
-    /// or meter gives it one.
+    /// Before beat 0, the bars of the first signature continue backwards.
+    ///
+    /// While stopped, bars are counted on the engine's clock: as if the song played from frame 0 by
+    /// the tempo map, with no loop, whatever the position is.
+    ///
+    /// With a loop, only the lines that playback reaches count: the loop's start does, its end does
+    /// not. A loop shorter than a bar with a line inside reaches that line once each time round. With
+    /// no line inside, the command waits with no [deadline](crate::Machine::deadline) once earlier
+    /// lines have passed. A change of loop or meter gives it one.
     ///
     /// See [`Transport::next_bar_frame`](crate::Transport::next_bar_frame).
     NextBar,
-    /// The frame the command is given for, `from` of
-    /// [`Machine::command`](crate::Machine::command): the first that no reader has rendered.
+    /// On the first frame that no reader has rendered: the `from` given to
+    /// [`Machine::command`](crate::Machine::command).
+    ///
+    /// This is "as soon as possible".
     NextBlock,
 }
 

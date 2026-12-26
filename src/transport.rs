@@ -7,38 +7,38 @@ use tutti_music::{BarPosition, MeterMap};
 use tutti_tempo::{FRAME_TOLERANCE, TempoMap, TempoView, first_frame_at_or_after};
 use tutti_units::{Beat, BeatDuration, Bpm, Frame, FramesPerBeat, SampleRate, Samples, Seconds};
 
-/// Whether the song position moves with the engine's frames, and from where.
+/// Whether the song is playing or stopped, and where.
+///
+/// This is the stored state. To read the position at a frame, use [`Transport::position_at`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Playback {
     /// The position stays on `beat`.
     Stopped {
-        /// The song position.
+        /// The position, in beats from the start of the song.
         beat: Beat,
     },
-    /// The position is `from` at the frame `since` and advances by the tempo map after it.
+    /// The position is `from` on frame `since`, and moves at the tempo after that.
     Playing {
-        /// The frame playback counts from: the snapshot answers from this frame on, and reads
-        /// an earlier one as this one.
+        /// The frame playback counts from. Earlier frames read the same as this one.
         since: Frame,
-        /// The song position at `since`.
+        /// The position on frame `since`.
         from: Beat,
     },
 }
 
-/// What the transport is doing, as a [`Position`] reports it.
+/// Playing or stopped, as a [`Position`] reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlayState {
     /// The position does not move.
     Stopped,
-    /// The position advances with the frames.
+    /// The position moves with the frames.
     Playing,
 }
 
-/// A count of the places where the position is not continuous: each seek and each loop wrap
-/// adds one.
+/// A count of the times the position has jumped: every seek and every loop wrap adds one.
 ///
-/// A consumer keeps the last value it read; a different one means what it was carrying over
-/// from the earlier position (a sounding note, a filter's state, a read ahead) no longer follows.
+/// Keep the last count you read. When a new one differs, whatever you carried over from the old
+/// position no longer follows: a sounding note, a filter's state, audio read ahead.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Jumps(u64);
 
@@ -61,11 +61,11 @@ impl Jumps {
     }
 }
 
-/// A count of the times the position was moved on purpose: each seek and each stop that moves
-/// the position adds one. A loop wrap does not.
+/// A count of the times the position was moved on purpose, by a seek or a stop.
 ///
-/// A player that prepares for the position before playback rolls reports the count it is
-/// prepared for; an older one means the position has moved since.
+/// A stop counts only if it moves the position. A loop wrap does not count. A player that
+/// prepares before playback starts reports the count it is ready for, and an older count means
+/// the position has moved since. See [`Locate`](crate::Locate).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Locates(u64);
 
@@ -90,39 +90,40 @@ pub(crate) struct Change {
     pub(crate) transport: Transport,
 }
 
-/// The reading of a transport at one frame.
+/// Where the song is on one frame, as [`Transport::position_at`] reads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Position {
-    /// The song position, inside the loop once playback has wrapped.
+    /// The position in beats. Once playback has gone round a loop, it is inside the loop.
     pub beat: Beat,
-    /// The tempo at `beat`.
+    /// The tempo there, in beats per minute.
     pub tempo: Bpm,
-    /// The bar `beat` is in.
+    /// The bar that `beat` is in, and the place within it.
     pub bar: BarPosition,
-    /// What the transport is doing.
+    /// Playing or stopped.
     pub state: PlayState,
     /// The jumps up to and including this frame.
     pub jumps: Jumps,
 }
 
-/// Where a place is on a grid, as [`Transport::grid_position_of`] reads a beat of the song and
-/// [`Transport::grid_position_at`] a frame.
+/// A place on a grid of evenly spaced lines, such as sixteenth notes.
+///
+/// [`Transport::grid_position_of`] gives it for a beat, and [`Transport::grid_position_at`] for
+/// a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridPosition {
-    /// The index of the grid line in force: the last one reached in the song.
+    /// The number of the last line reached.
     pub index: i64,
-    /// How far past that line, as a fraction of the grid's length, in `0.0..1.0`; exactly 0 on
-    /// the line.
+    /// How far past that line, as a part of the grid's length, in `0.0..1.0`. Exactly 0 on the line.
     pub fraction: f64,
 }
 
 /// The most jump frames [`Jumped`] lists.
 const LISTED: usize = 4;
 
-/// The frames of a span at which the position jumps, as
-/// [`Transport::jumps_between`] returns them: the first few, and how many there are.
+/// The frames in a span where the position jumps, from [`Transport::jumps_between`].
 ///
-/// A span no longer than the largest block has at most one loop wrap.
+/// It lists the first few and counts all of them. A span no longer than the largest block has at
+/// most one loop wrap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Jumped {
     frames: [Frame; LISTED],
@@ -131,16 +132,16 @@ pub struct Jumped {
 }
 
 impl Jumped {
-    /// The most frames [`frames`](Self::frames) lists.
+    /// The most frames that [`frames`](Self::frames) lists.
     pub const CAPACITY: usize = LISTED;
 
-    /// Returns the first [`CAPACITY`](Self::CAPACITY) jump frames of the span, in order.
+    /// Returns the first [`CAPACITY`](Self::CAPACITY) jump frames, in order.
     #[must_use]
     pub fn frames(&self) -> &[Frame] {
         &self.frames[..self.listed]
     }
 
-    /// Returns how many jump frames the span has, listed or not.
+    /// Returns how many jumps the span has, listed or not.
     #[must_use]
     pub fn total(&self) -> u64 {
         self.total
@@ -154,39 +155,20 @@ impl Jumped {
     }
 }
 
-/// A beat that is NaN or infinite, where a playback names one.
+/// A position in beats that is NaN or infinite, refused by [`Transport::with_playback`].
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[error("a playback's beat must be finite, not {}", .0.get())]
 pub struct NotFinite(pub Beat);
 
-/// The playback state at a point in time, as plain values: what any part of an engine reads to
-/// know where the song is at a frame.
+/// A snapshot of the playback state: what you read to find where the song is on a frame.
 ///
-/// A snapshot holds the tempo map, the meter map, the sample rate, the [`Playback`], the loop
-/// and the [`Jumps`] count. Nothing in it changes: a [`Machine`](crate::Machine) makes the next
-/// one. Building one allocates; asking it a question does not.
-///
-/// # Queued changes
-///
-/// A snapshot also holds the changes queued after it, each with its frame
-/// ([`next_change`](Self::next_change)). So a snapshot published once is enough for readers that
-/// are on different frames, as the nodes of a graph with latency compensation are: each takes the
-/// transport in force on its own frame ([`at`](Self::at)), and all of them change on the same
-/// frame.
-///
-/// While playing, a snapshot answers from its `since` frame on and reads an earlier frame as
-/// that one.
-///
-/// # Loops
-///
-/// Playback that starts before a loop's end wraps to its start on reaching the end; playback
-/// that starts at or after the end plays on. A lap is as long as the region is in time, not
-/// rounded to whole frames, so laps do not drift: the k-th wrap is on the first frame at or
-/// after its exact time, and that frame reads the loop start, or less than a frame past it. A
-/// region shorter than the largest block is refused ([`LoopTooShort`]), so a block holds at
-/// most one wrap.
+/// It holds the tempo, the time signatures, the sample rate, whether the song plays, the loop and
+/// a count of jumps. A snapshot never changes. A [`Machine`](crate::Machine) makes the next one.
+/// Creating one allocates, and reading it does not.
 ///
 /// # Examples
+///
+/// A playing song with a loop of four beats, which wraps after 96 000 frames:
 ///
 /// ```
 /// use tutti_music::MeterMap;
@@ -200,12 +182,35 @@ pub struct NotFinite(pub Beat);
 ///     .with_playback(playing)?
 ///     .with_loop(LoopRegion::new(Beat::ZERO, Beat::new(4.0)))?;
 ///
-/// // Four beats are 96 000 frames: the wrap is on that frame and nowhere else.
 /// assert_eq!(transport.position_at(Frame::new(95_999)).jumps.get(), 0);
 /// assert_eq!(transport.position_at(Frame::new(96_000)).beat, Beat::ZERO);
 /// assert_eq!(transport.position_at(Frame::new(96_000)).jumps.get(), 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # Changes still to come
+///
+/// A snapshot also lists the changes queued after it, each with its frame. So one snapshot is
+/// enough for readers that are on different frames, and all of them change on the same frame.
+///
+/// [`at`](Self::at) returns the transport in force on a frame, and
+/// [`next_change`](Self::next_change) the next change. **Every other method reads the snapshot as
+/// if nothing were queued.**
+///
+/// While playing, a snapshot answers from the frame playback counts from. It reads an earlier
+/// frame as that one.
+///
+/// # Loops
+///
+/// Playback that starts before the end of a loop goes back to its start on reaching the end.
+/// Playback that starts at or after the end plays on.
+///
+/// Each time round lasts exactly as long as the loop, not rounded to whole frames, so loops do
+/// not drift. Wrap number k is on the first frame at or after its exact time. That frame reads
+/// the loop's start, or less than one frame past it.
+///
+/// A loop shorter than the largest block is refused ([`LoopTooShort`]), so one block holds at
+/// most one wrap.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transport {
     tempo: Arc<TempoMap>,
@@ -313,10 +318,10 @@ const FREE: Anchor = Anchor {
 };
 
 impl Transport {
-    /// Creates a transport stopped on beat 0, without a loop.
+    /// Creates a transport stopped on beat 0, with no loop.
     ///
-    /// `rate` is the rate of the engine's frames and `max_block` the most frames it renders in
-    /// one block, which is the shortest a loop may be.
+    /// `rate` is the sample rate, in frames per second. `max_block` is the most frames your program
+    /// renders at once, which is also the shortest a loop may be.
     #[must_use]
     pub fn new(tempo: TempoMap, meter: MeterMap, rate: SampleRate, max_block: Samples) -> Self {
         Self {
@@ -336,12 +341,15 @@ impl Transport {
         }
     }
 
-    /// Returns this transport with `playback` in place of what it was doing and nothing queued,
-    /// without counting a jump. A playing one has its [`roll_frame`](Self::roll_frame) on its `since`.
+    /// Returns this transport with `playback` in place of its current state.
+    ///
+    /// Queued changes are dropped, and no jump is counted. A playing state starts its
+    /// [`roll_frame`](Self::roll_frame) at its `since`. A [`Machine`](crate::Machine) is the usual way
+    /// to change a transport; this sets one up directly.
     ///
     /// # Errors
     ///
-    /// [`NotFinite`] if the playback's beat is NaN or infinite.
+    /// Returns [`NotFinite`] if the beat is NaN or infinite.
     pub fn with_playback(mut self, playback: Playback) -> Result<Self, NotFinite> {
         let (Playback::Stopped { beat } | Playback::Playing { from: beat, .. }) = playback;
         if !beat.get().is_finite() {
@@ -356,12 +364,31 @@ impl Transport {
         Ok(self)
     }
 
-    /// Returns this transport with the loop `region`, or with none, and nothing queued.
+    /// Returns this transport with the loop `region`, or with none.
+    ///
+    /// Queued changes are dropped.
     ///
     /// # Errors
     ///
-    /// [`LoopTooShort`] if the region spans fewer frames than the largest block at this tempo
-    /// and rate, or fewer than one.
+    /// Returns [`LoopTooShort`] if the loop lasts fewer frames than the largest block, at this tempo
+    /// and sample rate, or fewer than one frame.
+    ///
+    /// # Examples
+    ///
+    /// At 120 BPM a loop of a hundredth of a beat lasts 240 frames, less than a block of 512:
+    ///
+    /// ```
+    /// use tutti_timeline::{LoopRegion, Transport};
+    /// use tutti_units::Beat;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let tiny = LoopRegion::new(Beat::ZERO, Beat::new(0.01));
+    /// assert!(transport.with_loop(tiny).is_err());
+    /// ```
     pub fn with_loop(mut self, region: Option<LoopRegion>) -> Result<Self, LoopTooShort> {
         if let Some(region) = region {
             self.check_loop(&self.tempo, region)?;
@@ -401,63 +428,64 @@ impl Transport {
         &self.meter
     }
 
-    /// Returns the sample rate the frames are counted at.
+    /// Returns the sample rate that the frames are counted at.
     #[must_use]
     pub fn sample_rate(&self) -> SampleRate {
         self.rate
     }
 
-    /// Returns the largest block, the shortest a loop may be.
+    /// Returns the largest block, which is also the shortest a loop may be.
     #[must_use]
     pub fn max_block(&self) -> Samples {
         self.max_block
     }
 
-    /// Returns what the transport is doing.
+    /// Returns whether the song is playing or stopped, and from where.
     #[must_use]
     pub fn playback(&self) -> Playback {
         self.playback
     }
 
-    /// Returns the frame on which the transport started to play from stopped, or `None` while
-    /// it is stopped.
+    /// Returns the frame on which playing last started from stopped, or `None` while stopped.
     ///
-    /// Unlike `since` of [`Playback::Playing`], a seek, a loop edit, a tempo change and a wrap
-    /// leave it where it is, so what is counted from it (the grid of [`runs`](Self::runs) in a
-    /// tempo ramp) does not depend on what happened since.
+    /// Unlike the `since` of [`Playback::Playing`], a seek, a loop change, a tempo change and a loop
+    /// wrap leave it where it is. So what counts from it does not depend on what happened since, such
+    /// as the grid of [`runs`](Self::runs) in a tempo ramp.
     #[must_use]
     pub fn roll_frame(&self) -> Option<Frame> {
         self.rolled_at
     }
 
-    /// Returns how often the position has been moved on purpose.
+    /// Returns how many times the position has been moved on purpose.
     #[must_use]
     pub fn locates(&self) -> Locates {
         self.locates
     }
 
-    /// Returns how many changes made this snapshot, counted by the
-    /// [`Machine`](crate::Machine) from the transport it was given.
+    /// Returns how many changes made this snapshot.
     ///
-    /// The commands applied on one frame count one each, and those that changed nothing do not.
+    /// The [`Machine`](crate::Machine) counts them from the transport it was given. Commands applied
+    /// on one frame count one each. Those that change nothing do not count.
     #[must_use]
     pub fn change_count(&self) -> u64 {
         self.changes
     }
 
-    /// Returns how many changes come on frames before `frame`, those that made this snapshot
-    /// ([`change_count`](Self::change_count)) and the queued ones.
+    /// Returns how many changes come before frame `frame`, both applied and queued.
     ///
-    /// A reader that has rendered the frames before `frame` under one count, and finds a higher one
-    /// in a later snapshot, was told of a change too late. An equal one does not show that nothing
-    /// came late: a late change can leave a queued one with nothing to change.
+    /// Use it to find out whether you heard of a change too late. Suppose you rendered the frames
+    /// before `frame` under one count, and a later snapshot gives a higher one: a change came late.
+    /// An equal count does not prove that nothing came late, because a late change can leave a queued
+    /// one with nothing to change.
     ///
-    /// Of the frames the changes that made this snapshot came on, only the last is kept: the changes
-    /// on earlier ones count as before `frame`. So the answer is exact for the frame the
-    /// [`Machine`](crate::Machine) has [advanced](crate::Machine::advance) to and those after it,
-    /// and every reader has rendered up to there.
+    /// Of the frames that applied changes came on, only the last is kept, and earlier changes count
+    /// as before `frame`. So the answer is exact from the frame the
+    /// [`Machine`](crate::Machine) has [advanced](crate::Machine::advance) to. Every reader has
+    /// rendered at least that far.
     ///
     /// # Examples
+    ///
+    /// A play on frame 480 is not before frame 480:
     ///
     /// ```
     /// use tutti_music::MeterMap;
@@ -468,7 +496,7 @@ impl Transport {
     /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
     /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
     /// let mut machine = Machine::new(transport);
-    /// // The frames before 480 are rendered: a play on that frame is in time.
+    ///
     /// let now = Frame::new(480);
     /// machine.command(Command::Play { at: At::NextBlock }, now)?;
     /// let playing = machine.advance(now).unwrap();
@@ -485,16 +513,18 @@ impl Transport {
         }
     }
 
-    /// Returns the next queued change: the frame it takes effect on, and the transport in force
-    /// from that frame on. `None` when the [`Machine`](crate::Machine) that made this snapshot
-    /// has none queued that has a frame and changes anything.
+    /// Returns the next queued change: its frame, and the transport from that frame on.
     ///
-    /// It is a change of any kind: a start, a stop, a seek, a loop, a tempo or a meter. The
-    /// commands that take effect on one frame are one change, and the transport it gives has the
-    /// change after it. A command that waits for a beat, a grid line or a bar line that playback
-    /// does not reach has no frame, and is not among them.
+    /// Returns `None` when nothing queued has a frame and changes anything. A change can be of any
+    /// kind: a start, stop, seek, loop, tempo or meter. Commands that take effect on the same frame
+    /// make one change. The returned transport lists the change after it.
+    ///
+    /// A command waiting for a beat or line that playback never reaches has no frame, and is not
+    /// listed.
     ///
     /// # Examples
+    ///
+    /// A seek queued for frame 500 is in the snapshot before it happens:
     ///
     /// ```
     /// use tutti_music::MeterMap;
@@ -521,10 +551,11 @@ impl Transport {
             .map(|change| (change.frame, &change.transport))
     }
 
-    /// Returns the transport in force on `frame`: this one, or the one that the last queued
-    /// change on that frame or before makes ([`next_change`](Self::next_change)).
+    /// Returns the transport in force on frame `frame`, taking queued changes into account.
     ///
-    /// The other methods read this transport as if nothing were queued.
+    /// That is this one, or the one made by the last queued change on or before `frame`. See
+    /// [`next_change`](Self::next_change). Call it before reading a position from a snapshot that may
+    /// have changes queued.
     #[must_use]
     pub fn at(&self, frame: Frame) -> &Self {
         let mut transport = self;
@@ -538,10 +569,14 @@ impl Transport {
         transport
     }
 
-    /// Returns the frames of `span` cut at the queued changes, each piece with the transport in
-    /// force over it, in order. Nothing allocates.
+    /// Cuts `span` at the queued changes, and pairs each piece with its transport.
+    ///
+    /// The pieces come in order and nothing allocates. Use it to render a block that a change falls
+    /// in.
     ///
     /// # Examples
+    ///
+    /// A play on frame 500 splits a block in two:
     ///
     /// ```
     /// use tutti_music::MeterMap;
@@ -603,9 +638,31 @@ impl Transport {
         self.loop_region
     }
 
-    /// Returns the reading at `frame`.
+    /// Returns where the song is on frame `frame`.
     ///
-    /// A stopped transport reads the same at every frame.
+    /// A stopped transport reads the same on every frame. Queued changes are not applied: go through
+    /// [`at`](Self::at) first.
+    ///
+    /// # Examples
+    ///
+    /// At 120 BPM and 48 kHz a beat is 24 000 frames:
+    ///
+    /// ```
+    /// use tutti_timeline::{PlayState, Playback, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let stopped = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let transport = stopped.with_playback(Playback::Playing { since: Frame::ZERO, from: Beat::ZERO })?;
+    /// let position = transport.position_at(Frame::new(120_000));
+    /// assert_eq!(position.state, PlayState::Playing);
+    /// assert_eq!(position.beat, Beat::new(5.0));
+    /// assert_eq!(position.bar.beat_in_bar.get(), 2);
+    /// # Ok::<(), tutti_timeline::NotFinite>(())
+    /// ```
     #[must_use]
     pub fn position_at(&self, frame: Frame) -> Position {
         let mut view = self.tempo.view(self.rate);
@@ -643,32 +700,75 @@ impl Transport {
         }
     }
 
-    /// Returns the first frame at or after `from_frame` at which playback reaches `beat`,
-    /// following loop wraps: the next lap's frame once this lap's has passed. A beat in the
-    /// loop's last frame, too close to the end to have a frame before the wrap, is reached on
+    /// Returns the first frame, `from_frame` or later, on which playback reaches `beat`.
+    ///
+    /// It follows loop wraps: once this time round has passed the beat, it gives the next one. A
+    /// beat in the loop's last frame, too close to the end to have a frame of its own, is reached on
     /// the wrap.
     ///
-    /// `None` when playback never does: the transport is stopped, the beat is behind and no
-    /// loop returns to it, the loop wraps before reaching it, or the beat is NaN.
+    /// Returns `None` when playback never gets there:
+    ///
+    /// - the transport is stopped;
+    /// - the beat is behind and no loop returns to it;
+    /// - the loop wraps before reaching it;
+    /// - the beat is NaN.
+    ///
+    /// # Examples
+    ///
+    /// In a loop of four beats, beat 1 comes round every 96 000 frames:
+    ///
+    /// ```
+    /// use tutti_timeline::{LoopRegion, Playback, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let stopped = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let transport = stopped
+    ///     .with_playback(Playback::Playing { since: Frame::ZERO, from: Beat::ZERO })?
+    ///     .with_loop(LoopRegion::new(Beat::ZERO, Beat::new(4.0)))?;
+    /// let one = Beat::new(1.0);
+    /// assert_eq!(transport.next_frame_at(one, Frame::ZERO), Some(Frame::new(24_000)));
+    /// assert_eq!(transport.next_frame_at(one, Frame::new(24_001)), Some(Frame::new(120_000)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn next_frame_at(&self, beat: Beat, from_frame: Frame) -> Option<Frame> {
         let anchor = self.anchor()?;
         self.reaches(&mut self.tempo.view(self.rate), anchor, beat, from_frame)
     }
 
-    /// Returns the first frame at or after `from_frame` on which a multiple of `grid` falls.
+    /// Returns the first frame, `from_frame` or later, on which a line of the grid falls.
     ///
-    /// The multiples are counted from the meter change in force, and each change is one of them,
-    /// so a grid as long as a bar is the bar lines for as long as that signature is in force.
-    /// The length is in beats: a change of signature does not change it. The bar lines of any
-    /// meter map are [`next_bar_frame`](Self::next_bar_frame)'s.
+    /// The grid has a line every `grid` beats, such as 0.25 for sixteenth notes in 4/4. Lines are
+    /// counted from the last change of time signature, and each change is itself a line. So a grid as
+    /// long as a bar gives the bar lines while that signature lasts. A change of signature does not
+    /// change `grid`. For bar lines under any meter map use [`next_bar_frame`](Self::next_bar_frame).
     ///
-    /// A stopped transport has no moving position, so its grid is the song laid on the engine's
-    /// clock: beat 0 on frame 0, by the tempo map, without the loop. A quantized start from
-    /// stopped falls on that grid.
+    /// A stopped transport has no moving position. Its grid is laid on the engine's clock: beat 0 on
+    /// frame 0, by the tempo map, with no loop. A quantized start from stopped falls on that grid.
     ///
-    /// `None` when `grid` is not finite and longer than zero, or no line is ever reached (a
-    /// loop with no multiple inside it, once the lines before it have passed).
+    /// Returns `None` when `grid` is not a finite length above zero, or no line is ever reached. That
+    /// happens in a loop with no line inside it, once earlier lines have passed.
+    ///
+    /// # Examples
+    ///
+    /// Sixteenth notes are 6 000 frames apart at 120 BPM and 48 kHz:
+    ///
+    /// ```
+    /// use tutti_timeline::Transport;
+    /// use tutti_units::{BeatDuration, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let sixteenth = BeatDuration::new(0.25);
+    /// assert_eq!(transport.next_grid_frame(sixteenth, Frame::new(6_001)), Some(Frame::new(12_000)));
+    /// ```
     #[must_use]
     pub fn next_grid_frame(&self, grid: BeatDuration, from_frame: Frame) -> Option<Frame> {
         if !is_grid(grid) {
@@ -680,16 +780,17 @@ impl Transport {
             .map(|(frame, _)| frame)
     }
 
-    /// Returns the first frame at or after `from_frame` on which a bar line of the meter map
-    /// falls, as [`At::NextBar`](crate::At::NextBar) is timed; see it for the lines, and for
-    /// what a loop and a stopped transport do to them.
+    /// Returns the first frame, `from_frame` or later, on which a bar line falls.
     ///
-    /// `None` when no bar line is ever reached: a loop with none inside it, once the lines
-    /// before it have passed.
+    /// The lines are those of [`At::NextBar`](crate::At::NextBar), whose documentation says what a
+    /// loop and a stopped transport do to them.
     ///
-    /// The work is bounded by the number of meter changes; nothing allocates.
+    /// Returns `None` when no bar line is ever reached: in a loop with none inside it, once earlier
+    /// lines have passed. The work grows with the number of meter changes, and nothing allocates.
     ///
     /// # Examples
+    ///
+    /// A bar of 4/4 is 96 000 frames at 120 BPM and 48 kHz:
     ///
     /// ```
     /// use tutti_music::MeterMap;
@@ -701,7 +802,6 @@ impl Transport {
     /// let max_block = Samples::new(512);
     /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, max_block);
     ///
-    /// // A bar of 4/4 is 96 000 frames.
     /// assert_eq!(transport.next_bar_frame(Frame::new(96_000)), Some(Frame::new(96_000)));
     /// assert_eq!(transport.next_bar_frame(Frame::new(96_001)), Some(Frame::new(192_000)));
     /// ```
@@ -728,30 +828,30 @@ impl Transport {
             .min()
     }
 
-    /// Returns where the song's `beat` is on the grid of `grid`: the line in force and how far
-    /// past it the beat is, or `None` when `grid` is not finite and longer than zero, or `beat`
-    /// is not finite.
+    /// Returns where the song position `beat` is on the grid of `grid`.
     ///
-    /// The lines are those of [`next_grid_frame`](Self::next_grid_frame) on the song: every
-    /// `grid` from the meter change in force, each change a line. Only the meter map decides
-    /// the reading, not the playback or the loop. A beat a rounding step from a line is on it.
+    /// The lines are those of [`next_grid_frame`](Self::next_grid_frame), on the song itself. Only the
+    /// meter map decides the answer, not the playback or the loop. A beat a rounding step from a line
+    /// is on it.
+    ///
+    /// Returns `None` when `grid` is not a finite length above zero, or `beat` is not finite. The
+    /// work grows with the number of meter changes, and nothing allocates.
     ///
     /// # The index
     ///
-    /// It counts places in the song, not lines played: line 0 is on the first meter change (beat
-    /// 0), each line after it adds one, through later changes too, and the lines before it are
-    /// negative. So a place has one index however playback reached it, and a loop wrap or a seek
-    /// takes the index to that of the place it lands on.
+    /// It counts places in the song, not lines played. Line 0 is on the first meter change, at beat 0.
+    /// Each line after adds one, through later changes too, and lines before it are negative. So a
+    /// place has one index however playback got there: a wrap or a seek takes the index of the place
+    /// it lands on.
     ///
     /// # The fraction
     ///
-    /// It is measured in lengths of `grid`, so between two meter changes it advances with the
-    /// beat at one rate. Where a meter change comes less than `grid` after a line, the fraction
-    /// stops short of 1: the change is the next line, and reads 0.
-    ///
-    /// The work is bounded by the number of meter changes; nothing allocates.
+    /// It is measured in lengths of `grid`. Where a meter change comes less than `grid` after a line,
+    /// the fraction stops short of 1: the change is the next line, and reads 0.
     ///
     /// # Examples
+    ///
+    /// A quarter of the way from line 2 to line 3:
     ///
     /// ```
     /// use tutti_music::MeterMap;
@@ -763,7 +863,6 @@ impl Transport {
     /// let max_block = Samples::new(512);
     /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, max_block);
     ///
-    /// // A quarter of the way from line 2 to line 3.
     /// let at = transport.grid_position_of(BeatDuration::new(1.0), Beat::new(2.25)).unwrap();
     /// assert_eq!((at.index, at.fraction), (2, 0.25));
     /// ```
@@ -772,24 +871,25 @@ impl Transport {
         (is_grid(grid) && beat.get().is_finite()).then(|| self.line_of(grid, beat).1)
     }
 
-    /// Returns where `frame` is on the grid of `grid`, or `None` when `grid` is not finite and
-    /// longer than zero.
+    /// Returns where frame `frame` is on the grid of `grid`.
     ///
-    /// While playing, this is [`grid_position_of`](Self::grid_position_of) at the beat
-    /// [`position_at`](Self::position_at) reads, except on the frames
-    /// [`next_grid_frame`](Self::next_grid_frame) returns. A line falls between two frames as a
-    /// rule, so such a frame's beat is up to a frame past it: the reading there is the line's
-    /// index and a fraction of exactly 0. A line in the last frame of a loop's lap, with no
-    /// frame before the wrap, is read on the wrap, unless a line falls on that frame in the new
-    /// lap. A frame before `since` reads as that one.
+    /// While playing, this is [`grid_position_of`](Self::grid_position_of) at the position on that
+    /// frame, with one exception. A line usually falls between two frames, so the frame that
+    /// [`next_grid_frame`](Self::next_grid_frame) returns reads up to a frame past it. On that frame,
+    /// you get the line's index and a fraction of exactly 0.
     ///
-    /// A stopped transport reads the grid laid on the engine's clock, so its reading moves with
-    /// `frame` although [`position_at`](Self::position_at) does not. For the place a stopped
-    /// transport stays on, give its beat to [`grid_position_of`](Self::grid_position_of).
+    /// A line in the last frame of a loop, with no frame before the wrap, is read on the wrap. That is
+    /// unless another line falls on that frame in the new time round.
     ///
-    /// The work is bounded by the number of meter changes; nothing allocates.
+    /// A frame before the one playback counts from reads as that one. A stopped transport reads the
+    /// grid on the engine's clock, so its answer moves with `frame`. For the place a stopped
+    /// transport stays on, pass its beat to [`grid_position_of`](Self::grid_position_of).
+    ///
+    /// Returns `None` when `grid` is not a finite length above zero. Nothing allocates.
     ///
     /// # Examples
+    ///
+    /// At 120 BPM, frame 54 000 is a quarter of the way from line 2 to line 3:
     ///
     /// ```
     /// use tutti_music::MeterMap;
@@ -801,7 +901,6 @@ impl Transport {
     /// let max_block = Samples::new(512);
     /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, max_block);
     ///
-    /// // A beat is 24 000 frames: this is a quarter of the way from line 2 to line 3.
     /// let at = transport.grid_position_at(BeatDuration::new(1.0), Frame::new(54_000)).unwrap();
     /// assert_eq!((at.index, at.fraction), (2, 0.25));
     /// ```
@@ -883,10 +982,31 @@ impl Transport {
         self.beat_at(view, anchor, before)
     }
 
-    /// Returns the frames in `from..to` at which the position jumps: the frame of the seek that
-    /// made this snapshot, and each loop wrap.
+    /// Returns the frames in `from..to` on which the position jumps.
     ///
-    /// A wrap on frame `f` means `f - 1` reads the end of the region and `f` its start.
+    /// A jump is the seek that made this snapshot, or a loop wrap. A wrap on frame `f` means frame
+    /// `f - 1` reads the end of the loop and `f` its start. An empty span has no jumps.
+    ///
+    /// # Examples
+    ///
+    /// A loop of four beats wraps once every 96 000 frames:
+    ///
+    /// ```
+    /// use tutti_timeline::{LoopRegion, Playback, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let stopped = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let transport = stopped
+    ///     .with_playback(Playback::Playing { since: Frame::ZERO, from: Beat::ZERO })?
+    ///     .with_loop(LoopRegion::new(Beat::ZERO, Beat::new(4.0)))?;
+    /// let jumped = transport.jumps_between(Frame::ZERO, Frame::new(200_000));
+    /// assert_eq!(jumped.frames(), [Frame::new(96_000), Frame::new(192_000)]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn jumps_between(&self, from: Frame, to: Frame) -> Jumped {
         let mut jumped = Jumped {
@@ -920,8 +1040,9 @@ impl Transport {
         jumped
     }
 
-    /// Returns the frames in a beat at the tempo of `frame`, or `None` when the figure is not
-    /// one an `f64` holds.
+    /// Returns how many frames a beat lasts at the tempo on frame `frame`.
+    ///
+    /// Returns `None` when that number does not fit in an `f64`.
     #[must_use]
     pub fn frames_per_beat_at(&self, frame: Frame) -> Option<FramesPerBeat> {
         self.position_at(frame).tempo.to_frames_per_beat(self.rate)

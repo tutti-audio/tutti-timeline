@@ -4,90 +4,152 @@ use tutti_music::MeterMap;
 use tutti_tempo::TempoMap;
 use tutti_units::{Beat, Frame};
 
-/// Where a [`Command::Stop`] leaves the position.
+/// Where [`Command::Stop`] leaves the position.
 ///
 /// With the `serde` feature a mode reads and writes as its name.
+///
+/// # Examples
+///
+/// Stop after playing one bar, which goes back to the start:
+///
+/// ```
+/// use tutti_timeline::{At, Command, Machine, StopMode, Transport};
+/// use tutti_units::{Beat, Frame};
+/// # use tutti_music::MeterMap;
+/// # use tutti_tempo::TempoMap;
+/// # use tutti_units::{Bpm, SampleRate, Samples};
+/// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+/// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+///
+/// let mut machine = Machine::new(transport);
+/// machine.command(Command::Play { at: At::NextBlock }, Frame::ZERO)?;
+/// let bar = Frame::new(96_000);
+/// machine.command(Command::Stop { at: At::Frame(bar), mode: StopMode::Stop }, Frame::ZERO)?;
+/// let stopped = machine.advance(bar).unwrap();
+/// assert_eq!(stopped.position_at(bar).beat, Beat::ZERO);
+/// # Ok::<(), tutti_timeline::CommandError>(())
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum StopMode {
-    /// On beat 0.
+    /// Goes back to beat 0, as the stop button of a media player does.
     Stop,
-    /// Where it is.
+    /// Stays where it is, as a pause button does.
     Pause,
-    /// On the beat the last [`Command::Play`] started from.
+    /// Goes back to the beat that playing last started from.
+    ///
+    /// A [`Command::Play`] while already playing does not move that beat.
     ReturnToStart,
 }
 
-/// A change to the transport and when it takes effect.
+/// A change to the transport, and when it takes effect.
 ///
-/// A command that changes nothing when it takes effect (a play while playing, a pause while
-/// stopped, the loop, tempo map or meter map already in force) publishes nothing.
+/// Give one to [`Machine::command`](crate::Machine::command). A command that changes nothing when
+/// its time comes, such as a play while playing, produces no new snapshot.
+///
+/// # Examples
+///
+/// Pause on the next beat:
+///
+/// ```
+/// use tutti_timeline::{At, Command, StopMode};
+/// use tutti_units::BeatDuration;
+///
+/// let pause = Command::Stop { at: At::NextGrid(BeatDuration::new(1.0)), mode: StopMode::Pause };
+/// assert_eq!(pause.at(), At::NextGrid(BeatDuration::new(1.0)));
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// Starts playing from the position, if stopped.
+    /// Starts playing from the current position, if stopped.
     Play {
-        /// When to start. Not [`At::Beat`]: a stopped transport reaches no beat.
+        /// When to start. Not [`At::Beat`]: a stopped transport never reaches a beat.
         at: At,
     },
-    /// Stops, and leaves the position where `mode` says. On a stopped transport it only moves
-    /// the position. It cancels the plays given before it that are still pending.
+    /// Stops, and leaves the position where `mode` says.
+    ///
+    /// On a stopped transport it only moves the position. It also cancels the plays given before it
+    /// that are still waiting, even if already stopped. Plays given after it are not cancelled, and no
+    /// other command cancels anything.
     Stop {
         /// When to stop.
         at: At,
         /// Where the position goes.
         mode: StopMode,
     },
-    /// Moves the position to `to`, playing on from there if playing. It is a jump whether or
-    /// not the position changes.
+    /// Moves the position to `to`, and plays on from there if playing.
+    ///
+    /// It counts as a [jump](crate::Jumps) even when `to` is where the position already is.
     Seek {
-        /// The new position.
+        /// The new position, in beats from the start of the song.
         to: Beat,
         /// When to move.
         at: At,
     },
-    /// Sets or clears the loop. The position does not move: playback at or past the new
-    /// region's end plays on.
+    /// Sets the loop, or clears it.
+    ///
+    /// The position does not move. Playback already at or past the end of the new loop plays on.
+    ///
+    /// [`LoopRegion::new`] returns an `Option`, as `region` does. Unwrap it first: a pair of beats
+    /// that makes no loop would otherwise clear the loop.
+    ///
+    /// # Examples
+    ///
+    /// Loop the first two bars of 4/4:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, LoopRegion};
+    /// use tutti_units::Beat;
+    ///
+    /// let region = LoopRegion::new(Beat::new(0.0), Beat::new(8.0)).unwrap();
+    /// let command = Command::Loop { region: Some(region), at: At::NextBlock };
+    /// assert_eq!(command.at(), At::NextBlock);
+    /// ```
     Loop {
-        /// The loop, or none.
+        /// The loop, or `None` for no loop.
         region: Option<LoopRegion>,
         /// When it applies.
         at: At,
     },
-    /// Replaces the tempo map. The position is continuous: the beat on the frame it takes
-    /// effect stays, and the new map carries it on from there.
+    /// Replaces the tempo map, which says how fast the song goes at each beat.
+    ///
+    /// The position does not jump: the beat on the frame of the change stays, and the new map carries
+    /// on from there.
     Tempo {
-        /// The new map.
+        /// The new tempo map.
         map: TempoMap,
         /// When it applies.
         at: At,
     },
-    /// Replaces the meter map. The position does not move and nothing jumps: what changes is
-    /// how the song is counted, its bars and the lines of its grids.
+    /// Replaces the meter map, which says how many beats each bar has.
+    ///
+    /// The position does not move and nothing jumps. Only the counting of bars and grid lines
+    /// changes.
     ///
     /// # Bars
     ///
-    /// Bars are numbered by the new map from beat 0, those before the position too; nothing is
-    /// carried over from the old one. A map made with
-    /// [`MeterMap::with_change_at`] keeps the changes before a beat, so the bars before it keep
-    /// their numbers, and the change starts a bar: one it cuts short is counted as a bar. The
-    /// snapshot with the new map reads every frame by it, one before the change took effect
-    /// too.
+    /// The new map numbers all bars from beat 0, those before the position too. Nothing is carried
+    /// over from the old map.
     ///
-    /// # Queued commands
+    /// A map made with [`MeterMap::with_change_at`] keeps the changes before a beat, so earlier bars
+    /// keep their numbers. The change starts a bar, and a bar it cuts short still counts as one.
     ///
-    /// A command timed by [`At::NextBar`] or [`At::NextGrid`] takes the lines of the new map
-    /// from the frame this takes effect on: it is due on the first of them at or after that
-    /// frame, earlier or later than it was. A line the new map puts before that frame is passed
-    /// over, and the command is not late for it. A grid keeps the length in beats its command
-    /// names; the bars of the new map are [`At::NextBar`]'s.
+    /// The new snapshot reads every frame by the new map, even a frame before the change.
     ///
-    /// What is due on one frame is found before any of it applies, so a command due there by a
-    /// line of the old map still applies there. The commands then apply in the order given: of
-    /// several meter maps the last stands, and a tempo map and a meter map do not affect each
-    /// other. A meter change timed by [`At::NextBar`] or
-    /// [`At::NextGrid`] is itself due on a line of the map it replaces.
+    /// # Commands already waiting
+    ///
+    /// A command at [`At::NextBar`] or [`At::NextGrid`] moves to the lines of the new map. It takes
+    /// effect on the first of them at or after the frame of this change, which can be earlier or
+    /// later than before. A line the new map puts before that frame is skipped, and the command is not
+    /// late for it. A grid keeps the length in beats that its command named.
+    ///
+    /// Everything due on one frame is found before any of it applies. So a command due on that frame
+    /// by a line of the old map still applies there.
+    ///
+    /// Those commands then apply in the order given. Of several meter maps the last one stays, and a
+    /// tempo map and a meter map do not affect each other. A meter change timed by a bar or grid line
+    /// is itself due on a line of the map it replaces.
     Meter {
-        /// The new map.
+        /// The new meter map.
         map: MeterMap,
         /// When it applies.
         at: At,
@@ -109,8 +171,9 @@ impl Command {
     }
 }
 
-/// The number of a command, given by [`Machine::command`](crate::Machine::command). A later command
-/// of the same machine has a greater one.
+/// The number of a command, given by [`Machine::command`](crate::Machine::command).
+///
+/// A later command of the same machine has a greater number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CommandId(u64);
 
@@ -122,19 +185,19 @@ impl CommandId {
     }
 }
 
-/// How a command ended.
+/// How a command ended, as [`Machine::finished`](crate::Machine::finished) reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommandResult {
-    /// It took effect, also if that changed nothing, as a play while playing.
+    /// It took effect, even if that changed nothing, such as a play while playing.
     Applied {
         /// The frame it took effect on.
         frame: Frame,
     },
-    /// It was a play, and a stop given after it took effect first.
+    /// It was a play, and a later stop took effect before it did.
     Cancelled,
 }
 
-/// A command that is no longer pending, from [`Machine::finished`](crate::Machine::finished).
+/// A command that has stopped waiting, from [`Machine::finished`](crate::Machine::finished).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FinishedCommand {
     /// The number of the command.
@@ -143,23 +206,24 @@ pub struct FinishedCommand {
     pub result: CommandResult,
 }
 
-/// Why [`Machine::command`](crate::Machine::command) refused a command. Each variant gives the
-/// command back.
+/// Why [`Machine::command`](crate::Machine::command) refused a command.
+///
+/// Every variant holds the refused command: [`into_command`](Self::into_command) gives it back.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum CommandError {
-    /// As many commands as [`Machine::CAPACITY`](crate::Machine::CAPACITY) are pending.
+    /// [`Machine::CAPACITY`](crate::Machine::CAPACITY) commands are already waiting.
     #[error("the queue of pending commands is full")]
     Full(Command),
-    /// A beat that is NaN or infinite, or a grid that is not finite and longer than zero.
+    /// A beat that is NaN or infinite, or a grid that is not a finite length above zero.
     #[error("a command names a beat or a grid that is not one")]
     Invalid(Command),
-    /// A play timed at a beat: a stopped transport reaches none, so it would never start.
+    /// A play timed at a beat, which would never start: a stopped transport reaches none.
     #[error("a play cannot be timed at a beat: a stopped transport reaches none")]
     PlayAtBeat(Command),
-    /// The command's loop, or its tempo map, would leave a loop shorter than the largest block.
+    /// The command's loop or tempo map would leave a loop shorter than the largest block.
     #[error("{reason}")]
     LoopTooShort {
-        /// The command refused.
+        /// The refused command.
         command: Command,
         /// The loop that would be too short.
         #[source]

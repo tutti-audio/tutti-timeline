@@ -1,4 +1,4 @@
-//! A span cut into runs: stretches in which the position moves evenly.
+//! A span of frames cut into stretches in which the position moves evenly.
 
 use crate::transport::{Anchor, Jumps, Laps, Transport};
 use core::iter::FusedIterator;
@@ -9,10 +9,11 @@ use tutti_units::{Beat, BeatDuration, Frame, Seconds};
 /// The frames between two cuts inside a tempo ramp.
 const RAMP_GRID: u64 = 64;
 
-/// A stretch of frames over which the song position moves evenly: it has no jump, it lies in
-/// one segment of the tempo map, and both its beat and its seconds are linear in frames.
+/// A stretch of frames over which the song position moves evenly.
 ///
-/// [`Transport::runs`] and [`RunCursor::runs`] give them.
+/// It has no jump and lies in one segment of the tempo map, and its beat and seconds grow by the
+/// same amount on each frame. So a player can work out one start and one step, instead of asking
+/// for every frame. [`Transport::runs`] and [`RunCursor::runs`] give them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Run {
     start: Frame,
@@ -25,41 +26,41 @@ pub struct Run {
 }
 
 impl Run {
-    /// Returns the frames of the run, never empty.
+    /// Returns the frames of the run, which are never empty.
     #[must_use]
     pub fn frames(&self) -> Range<Frame> {
         self.start..self.end
     }
 
-    /// Returns whether the position jumps on the run's first frame: it does not follow on from
-    /// the frame before.
+    /// Returns `true` if the position jumps on the run's first frame: it does not follow on from the frame before.
     #[must_use]
     pub fn jumped(&self) -> bool {
         self.jumped
     }
 
-    /// Returns the beat at `frame`, on the line the run moves along. A frame outside the run
-    /// is read on the same line.
+    /// Returns the position in beats on `frame`.
+    ///
+    /// A frame outside the run is read on the same straight line.
     #[must_use]
     pub fn beat_at(&self, frame: Frame) -> Beat {
         self.beat + self.beats * self.after(frame)
     }
 
-    /// Returns the seconds of the tempo map at `frame`: the time from beat 0 to the position,
-    /// on the line the run moves along. A frame outside the run is read on the same line.
+    /// Returns the time in seconds from beat 0 to the position on `frame`, by the tempo map.
+    ///
+    /// A frame outside the run is read on the same straight line.
     #[must_use]
     pub fn seconds_at(&self, frame: Frame) -> Seconds {
         self.seconds + self.seconds_step * self.after(frame)
     }
 
-    /// Returns how far the beat moves in a frame: zero while the position stays.
+    /// Returns how far the beat moves in one frame, or zero while stopped.
     #[must_use]
     pub fn beats_per_frame(&self) -> BeatDuration {
         self.beats
     }
 
-    /// Returns how far the seconds of the tempo map move in a frame: the length of a frame
-    /// while the position moves, and zero while it stays.
+    /// Returns how far the seconds move in one frame: the length of a frame while playing, and zero while stopped.
     #[must_use]
     pub fn seconds_per_frame(&self) -> Seconds {
         self.seconds_step
@@ -71,25 +72,25 @@ impl Run {
     }
 }
 
-/// The [`Run`]s of a span, in order; they cover it without gap or overlap.
+/// An iterator over the [`Run`]s of a span, in order, with no gap or overlap.
 ///
-/// A run ends
+/// # Where a run ends
 ///
-/// - before a frame on which the position jumps: a loop wrap, or the seek that made the
-///   snapshot;
-/// - before the first frame at or after a point of the tempo map;
-/// - inside a tempo ramp, every 64 frames counted from the
-///   [`roll_frame`](Transport::roll_frame);
-/// - before the frame playback counts from, where the frames before it (which read as that
-///   one) are one run that does not move.
+/// - Before a frame on which the position jumps: a loop wrap, or the seek that made the snapshot.
+/// - Before the first frame at or after a point of the tempo map.
+/// - Inside a tempo ramp (a gradual change of tempo), every 64 frames counted from the
+///   [`roll_frame`](Transport::roll_frame).
+/// - Before the frame playback counts from. The frames before it read as that one, and make one
+///   run that does not move.
 ///
-/// The beat of a run is exact on its first and its last frame: it is what
-/// [`Transport::position_at`] reads there. Between them it is on the straight line, which is
-/// exact at a constant tempo. In a ramp it is off by less than one frame for any ramp between
-/// 60 and 240 BPM lasting 0.1 s or more, at a sample rate of 16 kHz or higher. The seconds
-/// are exact on every frame.
+/// # How exact it is
 ///
-/// There is at most one run a frame, each takes a bounded number of steps, and nothing
+/// On the first and last frame of a run the beat is exactly what
+/// [`Transport::position_at`] reads. Between them it lies on a straight line, which is exact at a
+/// constant tempo. In a ramp it is off by less than one frame, for any ramp between 60 and 240 BPM
+/// lasting 0.1 s or more, at 16 kHz or higher. The seconds are exact on every frame.
+///
+/// There is at most one run per frame, each takes a bounded number of steps, and nothing
 /// allocates.
 #[derive(Clone, Debug)]
 pub struct Runs<'a> {
@@ -109,10 +110,15 @@ pub struct Runs<'a> {
     seek: Option<Frame>,
 }
 
-/// The last jump count a consumer of consecutive spans has read, so that a snapshot taken into
-/// force between two of them, after a seek, is a jump on the first frame of the second.
+/// Reads span after span, and reports a jump made by a new snapshot between two of them.
+///
+/// [`Transport::runs`] sees only one snapshot, so it cannot tell that the position moved when you
+/// were handed a new one. A `RunCursor` keeps the last jump count it read, and flags the first run
+/// after such a change.
 ///
 /// # Examples
+///
+/// No jump while one snapshot plays:
 ///
 /// ```
 /// use tutti_music::MeterMap;
@@ -139,15 +145,15 @@ pub struct RunCursor {
 }
 
 impl RunCursor {
-    /// Returns the runs of `span`, a span that follows the one given before.
+    /// Returns the runs of `span`, which follows the span given before.
     ///
-    /// The first run says it [jumped](Run::jumped) when the jump count on its first frame is
-    /// not the one on the last frame of the span before: a wrap there, or a snapshot taken
-    /// into force since, with a seek. The first span a cursor reads says nothing jumped on its
-    /// first frame. A later run of a span jumped where the loop wraps.
+    /// The first run [jumped](Run::jumped) when the jump count on its first frame differs from the
+    /// one on the last frame of the span before. That is a wrap there, or a new snapshot with a seek.
+    /// The first span a cursor reads reports no jump on its first frame. Later runs of a span jumped
+    /// where the loop wraps.
     ///
-    /// An empty span has no run and is not remembered. The count is read by this call, not by
-    /// iterating.
+    /// An empty span has no run and is not remembered. The count is read by this call, not while you
+    /// iterate. Queued changes are not applied: cut the span with [`Transport::spans`] first.
     pub fn runs<'a>(&mut self, transport: &'a Transport, span: Range<Frame>) -> Runs<'a> {
         let mut runs = Runs::new(transport, span.clone());
         if runs.next < runs.end {
@@ -163,13 +169,15 @@ impl RunCursor {
 }
 
 impl Transport {
-    /// Returns the [`Run`]s of `span`: the frames cut where the position stops moving evenly.
+    /// Returns the [`Run`]s of `span`: its frames cut where the position stops moving evenly.
     ///
-    /// A run [jumped](Run::jumped) where [`jumps_between`](Self::jumps_between) lists a jump.
-    /// A consumer that reads span after span and has to see a jump made by a new snapshot
-    /// keeps a [`RunCursor`].
+    /// A run [jumped](Run::jumped) where [`jumps_between`](Self::jumps_between) lists a jump. If you
+    /// read one span after another and need to see a jump made by a new snapshot, keep a
+    /// [`RunCursor`]. Queued changes are not applied: cut the span with [`spans`](Self::spans) first.
     ///
     /// # Examples
+    ///
+    /// A loop wrap on frame 96 000 splits the span in two:
     ///
     /// ```
     /// use tutti_music::MeterMap;

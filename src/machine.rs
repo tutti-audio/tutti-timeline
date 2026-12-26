@@ -25,72 +25,88 @@ struct Due {
     passed: bool,
 }
 
-/// A command that [`Machine::command`] took.
+/// A command that [`Machine::command`] accepted and queued.
 #[derive(Clone, Copy, Debug)]
 pub struct Queued<'a> {
     /// The number that [`Machine::finished`] names the command by.
     pub id: CommandId,
-    /// The new snapshot to publish, or `None` if the command did not change it.
+    /// The new snapshot to hand to your readers, or `None` if the command did not change it.
     pub transport: Option<&'a Transport>,
 }
 
-/// The sans-IO state machine that turns [`Command`]s into [`Transport`] snapshots.
+/// Takes play, stop, seek, loop and tempo commands and applies each at its moment.
 ///
-/// It has no thread, clock or I/O: the caller says which frame it is. Call
-/// [`command`](Self::command) to queue a change and [`advance`](Self::advance) as frames are
-/// rendered, and publish the snapshot either of them returns. A snapshot holds the changes
-/// queued after it ([`Transport::next_change`]), so its readers change on the right frame by
-/// themselves, whenever `advance` is called.
+/// A `Machine` keeps the current [`Transport`] and a queue of [`Command`]s. You add to the queue
+/// with [`command`](Self::command). As your audio is rendered, you call
+/// [`advance`](Self::advance) with the number of frames done. A *frame* is one time step of
+/// audio: 48 000 of them make a second at 48 kHz.
 ///
-/// # The two frames
-///
-/// The readers of a snapshot are not all on one frame. In a graph that compensates latency, a
-/// node with latency after it renders frames that are heard later.
-///
-/// - [`command`](Self::command) takes the first frame that *no* reader has rendered: the frames
-///   the graph has rendered, and the graph's output latency after them, and what is rendered
-///   before the snapshot is published. A change queued from there is in time for every reader.
-/// - [`advance`](Self::advance) takes the first frame that *not every* reader has rendered: the
-///   frames the graph has rendered. It forgets what was before.
-///
-/// Both calls allocate, as they make a snapshot.
-///
-/// # When a command takes effect
-///
-/// A command takes effect on the frame its [`At`] names. A time that had passed when the command
-/// was given is that of the first frame it can take effect on, and is counted
-/// ([`late_commands`](Self::late_commands)). [`At::NextBlock`] is that frame, and never late.
-///
-/// A time is resolved against the snapshot in force, and again after each change: a tempo
-/// change moves the frame of a pending beat, grid line or bar line, and a meter change that of
-/// a grid line or bar line. A beat that the transport has not
-/// reached waits, also while stopped or while a loop keeps playback from it; one already
-/// behind is late. Commands due on the same frame apply in the order given.
-///
-/// A stop that takes effect cancels every pending play given before it, also when the transport
-/// was stopped already: after a play for the next bar and then a stop, the bar starts nothing. It
-/// does not cancel a play given after it. No other command cancels one.
-///
-/// [`finished`](Self::finished) tells how each command ended, and the frame of each that applied.
+/// It has no clock and no thread, and does no input or output. Time passes only when you say so.
+/// To follow a plugin host instead of giving commands, use
+/// [`HostTransport`](crate::HostTransport).
 ///
 /// # Examples
 ///
+/// Press play, to take effect on the next bar:
+///
 /// ```
-/// use tutti_music::MeterMap;
-/// use tutti_tempo::TempoMap;
+/// use tutti_timeline::tutti_music::MeterMap;
+/// use tutti_timeline::tutti_tempo::TempoMap;
+/// use tutti_timeline::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 /// use tutti_timeline::{At, Command, Machine, Transport};
-/// use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 ///
 /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
-/// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+/// let block = Samples::new(512);
+/// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block);
 /// let mut machine = Machine::new(transport);
 ///
 /// machine.command(Command::Play { at: At::NextBar }, Frame::new(1_000))?;
 /// assert_eq!(machine.deadline(), Some(Frame::new(96_000)));
+///
 /// let playing = machine.advance(Frame::new(96_000)).unwrap();
 /// assert_eq!(playing.position_at(Frame::new(120_000)).beat, Beat::new(1.0));
 /// # Ok::<(), tutti_timeline::CommandError>(())
 /// ```
+///
+/// # Sharing the snapshot
+///
+/// Both [`command`](Self::command) and [`advance`](Self::advance) return a new snapshot when
+/// something changed. Hand it to whatever reads the song position.
+///
+/// The snapshot also lists the changes still to come. So a reader switches on the right frame by
+/// itself, even if you call `advance` late. It reads them with [`Transport::at`].
+///
+/// # The two frames
+///
+/// Not every part of an audio program is at the same frame. Some effects delay their output, so
+/// the code that feeds them has to work ahead.
+///
+/// [`command`](Self::command) takes the first frame that **no** reader has rendered yet. That is
+/// the frames rendered, plus the output delay, plus whatever is rendered before readers get the
+/// new snapshot. A change from that frame on reaches every reader in time.
+///
+/// [`advance`](Self::advance) takes the first frame that **not every** reader has rendered:
+/// simply the frames rendered so far. The machine forgets everything before it.
+///
+/// # When a command takes effect
+///
+/// A command takes effect on the frame its [`At`] names. If that time had already passed, it
+/// takes effect on the first frame it can, and [`late_commands`](Self::late_commands) counts it.
+/// [`At::NextBlock`] is never late.
+///
+/// A time in beats, bars or grid lines is worked out again after each change. A tempo change
+/// moves the frame of a waiting command, and so can a change of loop, position or meter.
+///
+/// A command at a beat waits while the transport is stopped, or while playback has not reached
+/// it. A beat that playback is already past, and will not return to, is late.
+///
+/// Commands due on the same frame apply in the order you gave them. [`Command::Stop`] also
+/// cancels the plays given before it that are still waiting.
+///
+/// # Memory
+///
+/// Making a new snapshot allocates, so call a `Machine` from an ordinary thread and not from the
+/// audio callback. Reading a snapshot does not allocate.
 #[derive(Clone, Debug)]
 pub struct Machine {
     transport: Transport,
@@ -106,10 +122,12 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// The most commands pending at once.
+    /// The most commands that can wait at once.
     pub const CAPACITY: usize = CAPACITY;
 
-    /// Creates a machine at `transport`, with nothing pending.
+    /// Creates a machine that starts from `transport`, with no commands waiting.
+    ///
+    /// Any changes queued in `transport` are dropped.
     #[must_use]
     pub fn new(mut transport: Transport) -> Self {
         let (clock, play_start) = match transport.playback() {
@@ -129,33 +147,38 @@ impl Machine {
         }
     }
 
-    /// Returns the snapshot in force where [`advance`](Self::advance) was called for last, with the
-    /// changes queued after it.
+    /// Returns the current snapshot, with the changes still to come queued in it.
+    ///
+    /// It is the transport as of the last change that [`advance`](Self::advance) applied. To read a
+    /// later frame, go through [`Transport::at`].
     #[must_use]
     pub fn transport(&self) -> &Transport {
         &self.transport
     }
 
-    /// Returns how many commands are pending.
+    /// Returns how many commands are waiting.
     #[must_use]
     pub fn pending(&self) -> usize {
         self.pending.len()
     }
 
-    /// Returns how many of the commands applied since the machine was made named a time that had
-    /// passed when they were given.
+    /// Returns how many applied commands were late, since the machine was made.
+    ///
+    /// A command is late when its time passed before it could take effect. That includes a beat that
+    /// playback was moved past while the command waited.
     #[must_use]
     pub fn late_commands(&self) -> u64 {
         self.late
     }
 
-    /// Returns the commands that ended in the last call of [`advance`](Self::advance), in the
-    /// order they ended.
+    /// Returns the commands that ended in the last call of [`advance`](Self::advance).
     ///
-    /// Read it after each `advance`, which forgets those of the call before. No command ends in
-    /// any other call.
+    /// They are in the order they ended. Read them after each `advance`: the next one forgets them.
+    /// No command ends in any other call.
     ///
     /// # Examples
+    ///
+    /// A stop cancels a play that is still waiting for the next bar:
     ///
     /// ```
     /// use tutti_timeline::{At, Command, CommandResult, Machine, StopMode, Transport};
@@ -184,21 +207,53 @@ impl Machine {
         &self.finished
     }
 
-    /// Queues `command` to take effect on `from` at the earliest, and returns its number, and the
-    /// new snapshot if that changed it: the change is among those queued in it
-    /// ([`Transport::next_change`]).
+    /// Queues `command`, to take effect on frame `from` at the earliest.
     ///
-    /// `from` is the first frame that no reader of the snapshot has rendered, as the type's
-    /// documentation says. One before the last change is read as the frame of that change.
+    /// Returns the command's number, and the new snapshot if queuing it changed the snapshot.
+    /// `from` is the first frame that no reader has rendered: see
+    /// [the two frames](Self#the-two-frames). A `from` before the last change is read as the frame of
+    /// that change.
     ///
-    /// A loop is checked against the tempo map in force and every pending one, and a tempo map
-    /// against the loop in force and every pending one, so that a queued command cannot fail
-    /// when it is applied. That refuses some pairs the queue's order would never put together.
+    /// # Loops and tempo
+    ///
+    /// A loop must be at least as long as the largest block at every tempo it could meet. So a new
+    /// loop is checked against the current tempo map and each waiting one. A new tempo map is checked
+    /// against the current loop and each waiting one.
+    ///
+    /// This way a queued command cannot fail later. It also refuses some pairs that the order of the
+    /// queue would never put together.
     ///
     /// # Errors
     ///
-    /// A [`CommandError`], which gives the command back: the queue is full, a figure is not
-    /// one, a play is timed at a beat, or a loop would be shorter than the largest block.
+    /// Every [`CommandError`] gives the command back. Returns:
+    ///
+    /// - [`CommandError::Full`] if [`CAPACITY`](Self::CAPACITY) commands are waiting.
+    /// - [`CommandError::Invalid`] if a beat or a grid length is not a usable number.
+    /// - [`CommandError::PlayAtBeat`] if a play is timed at [`At::Beat`].
+    /// - [`CommandError::LoopTooShort`] if a loop would be shorter than the largest block.
+    ///
+    /// # Examples
+    ///
+    /// A seek queued for a frame shows up in the snapshot at once:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let seek = Command::Seek { to: Beat::new(8.0), at: At::Frame(Frame::new(500)) };
+    /// let queued = machine.command(seek, Frame::ZERO)?;
+    ///
+    /// let transport = queued.transport.unwrap();
+    /// assert_eq!(transport.at(Frame::new(500)).position_at(Frame::new(500)).beat, Beat::new(8.0));
+    /// assert_eq!(machine.pending(), 1);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     pub fn command(&mut self, command: Command, from: Frame) -> Result<Queued<'_>, CommandError> {
         let at = command.at();
         let seek_is_valid = !matches!(&command, Command::Seek { to, .. } if !to.get().is_finite());
@@ -230,10 +285,11 @@ impl Machine {
         })
     }
 
-    /// Returns the frame of the next pending command, or `None` when nothing is pending that
-    /// has a frame: a beat waits while the transport does not reach it.
+    /// Returns the frame of the next waiting command, if one has a frame.
     ///
-    /// A command already due gives the first frame it can take effect on.
+    /// Returns `None` when nothing is waiting, or when what waits has no frame yet, such as a beat
+    /// while the transport is stopped. A command already due gives the first frame it can take effect
+    /// on.
     #[must_use]
     pub fn deadline(&self) -> Option<Frame> {
         self.pending
@@ -242,14 +298,15 @@ impl Machine {
             .min()
     }
 
-    /// Applies every command due at or before `now`, each on its own frame, and returns the new
-    /// snapshot if that changed it.
+    /// Applies every command due at or before frame `now`, each on its own frame.
     ///
-    /// `now` is the first frame that not every reader has rendered, as the type's documentation
-    /// says. What a reader hears does not depend on when this is called: the snapshot before held
-    /// the same changes. What [`command`](Self::command) accepts does: a command stays
-    /// [pending](Self::pending), with its place in the queue and its loop or tempo map to check
-    /// others against, until this passes its frame.
+    /// Returns the new snapshot if the snapshot changed. `now` is the number of frames that every
+    /// reader has rendered: see [the two frames](Self#the-two-frames).
+    ///
+    /// When you call this does not change what readers hear, because the snapshot already listed the
+    /// changes. It does change what [`command`](Self::command) accepts. A command stays
+    /// [waiting](Self::pending), and takes a place in the queue, until `advance` passes its frame.
+    /// Until then its loop or tempo map is also checked against new ones.
     pub fn advance(&mut self, now: Frame) -> Option<&Transport> {
         self.finished.clear();
         let queued = self.pending.len();
