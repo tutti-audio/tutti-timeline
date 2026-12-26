@@ -31,23 +31,25 @@ use tutti_timeline::tutti_tempo::TempoMap;
 use tutti_timeline::tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 use tutti_timeline::{At, Command, Machine, PlayState, Transport};
 
-let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
-let meter = MeterMap::default(); // 4/4
-let largest_block = Samples::new(512);
-let transport = Transport::new(tempo, meter, SampleRate::HZ_48000, largest_block);
-let mut machine = Machine::new(transport);
+fn main() -> Result<(), tutti_timeline::CommandError> {
+    let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    let meter = MeterMap::default(); // 4/4
+    let largest_block = Samples::new(512);
+    let transport = Transport::new(tempo, meter, SampleRate::HZ_48000, largest_block);
+    let mut machine = Machine::new(transport);
 
-// 1 000 frames have been rendered. Press play, on the next bar.
-machine.command(Command::Play { at: At::NextBar }, Frame::new(1_000))?;
-let start = machine.deadline().unwrap();
-assert_eq!(start, Frame::new(96_000));
+    // 1 000 frames have been rendered. Press play, on the next bar.
+    machine.command(Command::Play { at: At::NextBar }, Frame::new(1_000))?;
+    let start = machine.deadline().unwrap();
+    assert_eq!(start, Frame::new(96_000));
 
-// Later, the audio reaches that frame.
-let playing = machine.advance(start).unwrap();
-let position = playing.position_at(Frame::new(120_000));
-assert_eq!(position.state, PlayState::Playing);
-assert_eq!(position.beat, Beat::new(1.0));
-# Ok::<(), tutti_timeline::CommandError>(())
+    // Later, the audio reaches that frame.
+    let playing = machine.advance(start).unwrap();
+    let position = playing.position_at(Frame::new(120_000));
+    assert_eq!(position.state, PlayState::Playing);
+    assert_eq!(position.beat, Beat::new(1.0));
+    Ok(())
+}
 ```
 
 ## More
