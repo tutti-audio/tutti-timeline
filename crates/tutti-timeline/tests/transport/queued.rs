@@ -71,6 +71,7 @@ fn a_change_of_every_kind_is_in_the_snapshot_from_the_command_on() {
         let given = machine
             .command(command.clone(), frame(100))
             .unwrap()
+            .transport
             .cloned();
         let given = given.expect("the snapshot changed");
         let (frame_of, after) = given.next_change().expect("a change");

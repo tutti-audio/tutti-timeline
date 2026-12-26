@@ -1,5 +1,5 @@
 use crate::at::At;
-use crate::command::{Command, CommandError, StopMode};
+use crate::command::{Command, CommandError, CommandId, CommandOutcome, FinishedCommand, StopMode};
 use crate::loop_region::LoopTooShort;
 use crate::transport::{Change, Playback, Transport};
 use alloc::sync::Arc;
@@ -11,6 +11,7 @@ const CAPACITY: usize = 32;
 /// A command not yet applied.
 #[derive(Clone, Debug)]
 struct Pending {
+    id: CommandId,
     command: Command,
     /// The first frame it can take effect on, from which its time is resolved.
     from: Frame,
@@ -22,6 +23,15 @@ struct Due {
     frame: Frame,
     /// The time it names passed before it could be resolved to a frame.
     passed: bool,
+}
+
+/// A command that [`Machine::command`] took.
+#[derive(Clone, Copy, Debug)]
+pub struct Queued<'a> {
+    /// The number that [`Machine::finished`] names the command by.
+    pub id: CommandId,
+    /// The new snapshot to publish, or `None` if the command did not change it.
+    pub transport: Option<&'a Transport>,
 }
 
 /// The sans-IO state machine that turns [`Command`]s into [`Transport`] snapshots.
@@ -57,6 +67,12 @@ struct Due {
 /// reached waits, also while stopped or while a loop keeps playback from it; one already
 /// behind is late. Commands due on the same frame apply in the order given.
 ///
+/// A stop that takes effect cancels every pending play given before it, also when the transport
+/// was stopped already: after a play for the next bar and then a stop, the bar starts nothing. A
+/// play given after the stop stays. No other command cancels one.
+///
+/// [`finished`](Self::finished) tells how each command ended, and on which frame.
+///
 /// # Examples
 ///
 /// ```
@@ -83,6 +99,10 @@ pub struct Machine {
     clock: Frame,
     play_start: Beat,
     late: u64,
+    /// The number of the next command.
+    next_id: CommandId,
+    /// Those that ended in the last `advance`. With those pending they are at most `CAPACITY`.
+    finished: ArrayVec<FinishedCommand, CAPACITY>,
 }
 
 impl Machine {
@@ -104,6 +124,8 @@ impl Machine {
             clock,
             play_start,
             late: 0,
+            next_id: CommandId::FIRST,
+            finished: ArrayVec::new(),
         }
     }
 
@@ -127,8 +149,44 @@ impl Machine {
         self.late
     }
 
-    /// Queues `command` to take effect on `from` at the earliest, and returns the new snapshot if
-    /// that changed it: the change is among those queued in it ([`Transport::next_change`]).
+    /// Returns the commands that ended in the last call of [`advance`](Self::advance), in the
+    /// order they ended.
+    ///
+    /// Read it after each `advance`, which forgets those of the call before. No command ends in
+    /// any other call.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, CommandOutcome, Machine, StopMode, Transport};
+    /// use tutti_units::{Frame, SampleRate, Samples};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # let tempo = TempoMap::constant(tutti_units::Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let now = Frame::new(1_000);
+    /// let play = machine.command(Command::Play { at: At::NextBar }, now)?.id;
+    /// let stop = Command::Stop { at: At::NextBlock, mode: StopMode::Pause };
+    /// let stop = machine.command(stop, now)?.id;
+    ///
+    /// machine.advance(now);
+    /// let ends: Vec<_> = machine.finished().iter().map(|end| (end.id, end.outcome)).collect();
+    /// assert_eq!(ends, [
+    ///     (stop, CommandOutcome::Applied { frame: now }),
+    ///     (play, CommandOutcome::Cancelled),
+    /// ]);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use]
+    pub fn finished(&self) -> &[FinishedCommand] {
+        &self.finished
+    }
+
+    /// Queues `command` to take effect on `from` at the earliest, and returns its number, and the
+    /// new snapshot if that changed it: the change is among those queued in it
+    /// ([`Transport::next_change`]).
     ///
     /// `from` is the first frame that no reader of the snapshot has rendered, as the type's
     /// documentation says. One before the last change is read as the frame of that change.
@@ -141,11 +199,7 @@ impl Machine {
     ///
     /// A [`CommandError`], which gives the command back: the queue is full, a figure is not
     /// one, a play is timed at a beat, or a loop would be shorter than the largest block.
-    pub fn command(
-        &mut self,
-        command: Command,
-        from: Frame,
-    ) -> Result<Option<&Transport>, CommandError> {
+    pub fn command(&mut self, command: Command, from: Frame) -> Result<Queued<'_>, CommandError> {
         let at = command.at();
         let seek_is_valid = !matches!(&command, Command::Seek { to, .. } if !to.get().is_finite());
         if !at.is_valid() || !seek_is_valid {
@@ -164,10 +218,16 @@ impl Machine {
             return Err(CommandError::LoopTooShort { command, reason });
         }
         let from = from.max(self.clock);
+        let id = self.next_id;
         self.pending
-            .try_push(Pending { command, from })
+            .try_push(Pending { id, command, from })
             .map_err(|full| CommandError::Full(full.element().command))?;
-        Ok(self.restate().then_some(&self.transport))
+        self.next_id = id.next();
+        let changed = self.restate();
+        Ok(Queued {
+            id,
+            transport: changed.then_some(&self.transport),
+        })
     }
 
     /// Returns the frame of the next pending command, or `None` when nothing is pending that
@@ -191,6 +251,7 @@ impl Machine {
     /// [pending](Self::pending), with its place in the queue and its loop or tempo map to check
     /// others against, until this passes its frame.
     pub fn advance(&mut self, now: Frame) -> Option<&Transport> {
+        self.finished.clear();
         let queued = self.pending.len();
         let mut changed = false;
         // Each step applies a command, so there are at most CAPACITY.
@@ -220,6 +281,8 @@ impl Machine {
         // The queue is applied on a copy: a change can move, or make due, the ones after it.
         let mut ahead = self.clone();
         ahead.transport.set_next(None);
+        // What ends on the copy has not ended here.
+        ahead.finished.clear();
         let mut changes: ArrayVec<Change, CAPACITY> = ArrayVec::new();
         while let Some(frame) = ahead.deadline() {
             if !ahead.step(frame) {
@@ -266,6 +329,13 @@ impl Machine {
         for (frame, index, passed) in due {
             if let Some(pending) = queue[index].take() {
                 self.late += u64::from(passed || frame < now);
+                self.finished.push(FinishedCommand {
+                    id: pending.id,
+                    outcome: CommandOutcome::Applied { frame: now },
+                });
+                if matches!(pending.command, Command::Stop { .. }) {
+                    self.cancel_plays(&mut queue[..index]);
+                }
                 if self.apply(pending.command, now) {
                     self.transport.count_change(now);
                     changed = true;
@@ -274,6 +344,19 @@ impl Machine {
         }
         self.pending.extend(queue.into_iter().flatten());
         changed
+    }
+
+    /// Cancels the plays among `given_before`, the pending commands given before a stop.
+    fn cancel_plays(&mut self, given_before: &mut [Option<Pending>]) {
+        for slot in given_before {
+            let is_play = |pending: &mut Pending| matches!(pending.command, Command::Play { .. });
+            if let Some(play) = slot.take_if(is_play) {
+                self.finished.push(FinishedCommand {
+                    id: play.id,
+                    outcome: CommandOutcome::Cancelled,
+                });
+            }
+        }
     }
 
     fn due(&self, pending: &Pending) -> Option<Due> {
