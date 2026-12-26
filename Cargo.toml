@@ -46,7 +46,7 @@ libm = "0.2.15"
 # The fixed-capacity queue of pending commands.
 arrayvec = { version = "0.7.6", default-features = false }
 # `HostSnapshot` as plain data, for a carrier that moves only that.
-bytemuck = { version = "1.14", default-features = false, features = ["derive"] }
+bytemuck = { version = "1.16", default-features = false, features = ["derive"] }
 serde = { version = "1.0.200", optional = true, default-features = false, features = ["alloc", "derive"] }
 # `no_std`: the `Error` derive of the crate's error types, with core's `Error`.
 thiserror = { version = "2", default-features = false }
