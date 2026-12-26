@@ -127,7 +127,7 @@ Not in this crate yet:
 
 The crate is `no_std` with `alloc` and has no `unsafe` code. The `serde` feature, off by
 default, reads and writes [`At`], [`LoopRegion`], [`TimeMap`] and its slopes, each through its own
-check.
+check, and [`StopMode`].
 
 ## License
 

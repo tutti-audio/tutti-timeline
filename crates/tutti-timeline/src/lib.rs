@@ -25,7 +25,7 @@
 //! code.
 //!
 //! - `serde`: `Serialize`/`Deserialize` on [`At`], [`LoopRegion`], [`TimeMap`] and its slopes,
-//!   each read back through its own check.
+//!   each read back through its own check, and on [`StopMode`].
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

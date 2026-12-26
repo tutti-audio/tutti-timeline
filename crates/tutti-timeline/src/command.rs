@@ -5,7 +5,10 @@ use tutti_tempo::TempoMap;
 use tutti_units::{Beat, Frame};
 
 /// Where a [`Command::Stop`] leaves the position.
+///
+/// With the `serde` feature a mode reads and writes as its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum StopMode {
     /// On beat 0.
     Stop,

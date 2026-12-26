@@ -2,7 +2,7 @@
 
 use ::serde::Deserialize;
 use ::serde::de::value::{Error, MapAccessDeserializer, MapDeserializer};
-use tutti_timeline::{At, SecondsPerBeat, SecondsPerSecond, Segment, TimeMap};
+use tutti_timeline::{At, SecondsPerBeat, SecondsPerSecond, Segment, StopMode, TimeMap};
 use tutti_units::{Beat, BeatDuration, Frame, Seconds};
 
 /// Reads `At`'s variant `name` holding `figure`, past what JSON can write (NaN, infinity).
@@ -86,4 +86,17 @@ fn segment(start: f64, source: f64, slope: f64) -> Segment<Beat> {
         source: Seconds::new(source),
         slope: SecondsPerBeat::new(slope).unwrap(),
     }
+}
+
+#[test]
+fn each_stop_mode_reads_and_writes_as_its_name() {
+    for (mode, text) in [
+        (StopMode::Stop, r#""Stop""#),
+        (StopMode::Pause, r#""Pause""#),
+        (StopMode::ReturnToStart, r#""ReturnToStart""#),
+    ] {
+        assert_eq!(serde_json::to_string(&mode).unwrap(), text);
+        assert_eq!(serde_json::from_str::<StopMode>(text).unwrap(), mode);
+    }
+    assert!(serde_json::from_str::<StopMode>(r#""Rewind""#).is_err());
 }

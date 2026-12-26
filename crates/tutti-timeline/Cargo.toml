@@ -17,7 +17,7 @@ workspace = true
 [features]
 default = []
 # `Serialize`/`Deserialize` on `At`, `LoopRegion`, `TimeMap` and its slopes, each read back
-# through its own check, with the unit newtypes they are built from.
+# through its own check, with the unit newtypes they are built from, and on `StopMode`.
 serde = ["dep:serde", "tutti-units/serde", "tutti-tempo/serde", "tutti-music/serde"]
 
 [dependencies]
