@@ -124,7 +124,7 @@ impl CommandId {
 
 /// How a command ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CommandOutcome {
+pub enum CommandResult {
     /// It took effect, also if that changed nothing, as a play while playing.
     Applied {
         /// The frame it took effect on.
@@ -140,7 +140,7 @@ pub struct FinishedCommand {
     /// The number of the command.
     pub id: CommandId,
     /// How it ended.
-    pub outcome: CommandOutcome,
+    pub result: CommandResult,
 }
 
 /// Why [`Machine::command`](crate::Machine::command) refused a command. Each variant gives the
