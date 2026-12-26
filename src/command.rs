@@ -10,7 +10,7 @@ use tutti_units::{Beat, Frame};
 ///
 /// # Examples
 ///
-/// Stop after playing one bar, which goes back to the start:
+/// The three modes side by side. Playing started on beat 4, and the stop comes two beats later:
 ///
 /// ```
 /// use tutti_timeline::{At, Command, Machine, StopMode, Transport};
@@ -21,12 +21,19 @@ use tutti_units::{Beat, Frame};
 /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
 /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
 ///
-/// let mut machine = Machine::new(transport);
-/// machine.command(Command::Play { at: At::NextBlock }, Frame::ZERO)?;
-/// let bar = Frame::new(96_000);
-/// machine.command(Command::Stop { at: At::Frame(bar), mode: StopMode::Stop }, Frame::ZERO)?;
-/// let stopped = machine.advance(bar).unwrap();
-/// assert_eq!(stopped.position_at(bar).beat, Beat::ZERO);
+/// let beat_after = |mode| -> Result<Beat, tutti_timeline::CommandError> {
+///     let mut machine = Machine::new(transport.clone());
+///     let start = Frame::ZERO;
+///     machine.command(Command::Seek { to: Beat::new(4.0), at: At::NextBlock }, start)?;
+///     machine.command(Command::Play { at: At::NextBlock }, start)?;
+///     let later = Frame::new(48_000);
+///     machine.command(Command::Stop { at: At::Frame(later), mode }, start)?;
+///     machine.advance(later);
+///     Ok(machine.transport().position_at(later).beat)
+/// };
+/// assert_eq!(beat_after(StopMode::Stop)?, Beat::ZERO);
+/// assert_eq!(beat_after(StopMode::Pause)?, Beat::new(6.0));
+/// assert_eq!(beat_after(StopMode::ReturnToStart)?, Beat::new(4.0));
 /// # Ok::<(), tutti_timeline::CommandError>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -233,6 +240,18 @@ pub enum CommandError {
 
 impl CommandError {
     /// Returns the refused command.
+    ///
+    /// # Examples
+    ///
+    /// Take the command back and try it at another time:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, CommandError};
+    /// use tutti_units::Beat;
+    ///
+    /// let error = CommandError::PlayAtBeat(Command::Play { at: At::Beat(Beat::new(4.0)) });
+    /// assert_eq!(error.into_command().at(), At::Beat(Beat::new(4.0)));
+    /// ```
     #[must_use]
     pub fn into_command(self) -> Command {
         match self {

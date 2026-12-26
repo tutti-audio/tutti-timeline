@@ -49,8 +49,28 @@ pub enum At {
     /// time signature after the one before, and each change of signature is a line too. A change of
     /// meter moves the lines. A change of tempo or loop moves their frames.
     ///
-    /// On the exact frame of a line, it is that frame. One frame later, it is the next line. The same
-    /// holds for [`NextGrid`](Self::NextGrid).
+    /// On the exact frame of a line, the command takes effect there. One frame later it waits for
+    /// the next line, as [`NextGrid`](Self::NextGrid) does:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::{BeatDuration, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let deadline = |at, now| {
+    ///     let mut machine = Machine::new(transport.clone());
+    ///     machine.command(Command::Play { at }, Frame::new(now)).unwrap();
+    ///     machine.deadline()
+    /// };
+    /// // At 120 BPM a bar of 4/4 is 96 000 frames, and a beat 24 000.
+    /// assert_eq!(deadline(At::NextBar, 0), Some(Frame::new(0)));
+    /// assert_eq!(deadline(At::NextBar, 1), Some(Frame::new(96_000)));
+    /// assert_eq!(deadline(At::NextGrid(BeatDuration::new(1.0)), 1), Some(Frame::new(24_000)));
+    /// ```
     ///
     /// Before beat 0, the bars of the first signature continue backwards.
     ///

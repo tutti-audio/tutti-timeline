@@ -208,6 +208,22 @@ impl<A: TimeAxis> TimeMap<A> {
     ///
     /// Returns [`TimeMapError`] if there is no segment or more than [`CAPACITY`](Self::CAPACITY), a
     /// number is not finite, or a start is not after the one before.
+    ///
+    /// # Examples
+    ///
+    /// An empty list, and two segments in the wrong order:
+    ///
+    /// ```
+    /// use tutti_timeline::{Segment, SecondsPerSecond, TimeMap, TimeMapError};
+    /// use tutti_units::Seconds;
+    ///
+    /// let slope = SecondsPerSecond::new(1.0).unwrap();
+    /// let at = |s| Segment::<Seconds> { start: Seconds::new(s), source: Seconds::new(s), slope };
+    ///
+    /// assert!(TimeMap::new([at(0.0), at(4.0)]).is_ok());
+    /// assert_eq!(TimeMap::<Seconds>::new([]), Err(TimeMapError::Empty));
+    /// assert_eq!(TimeMap::new([at(4.0), at(0.0)]), Err(TimeMapError::OutOfOrder { index: 1 }));
+    /// ```
     pub fn new(segments: impl IntoIterator<Item = Segment<A>>) -> Result<Self, TimeMapError> {
         let segments: Vec<Segment<A>> = segments.into_iter().take(Self::CAPACITY + 1).collect();
         if segments.is_empty() {
@@ -242,6 +258,25 @@ impl<A: TimeAxis> TimeMap<A> {
     ///
     /// As [`new`](Self::new), plus [`TimeMapError::NotRising`] if a marker's source time is not later
     /// than the one before.
+    ///
+    /// # Examples
+    ///
+    /// A source time that goes backwards has no speed leading to it:
+    ///
+    /// ```
+    /// use tutti_timeline::{SecondsPerSecond, TimeMap, TimeMapError};
+    /// use tutti_units::Seconds;
+    ///
+    /// let s = Seconds::new;
+    /// let after = SecondsPerSecond::new(1.0).unwrap();
+    /// // Ten seconds of the source in five: twice the speed.
+    /// let map: TimeMap<Seconds> = TimeMap::from_markers([(s(0.0), s(0.0)), (s(5.0), s(10.0))], after)?;
+    /// assert_eq!(map.segments()[0].slope.get(), 2.0);
+    ///
+    /// let backwards = TimeMap::<Seconds>::from_markers([(s(0.0), s(9.0)), (s(5.0), s(1.0))], after);
+    /// assert_eq!(backwards, Err(TimeMapError::NotRising { index: 1 }));
+    /// # Ok::<(), TimeMapError>(())
+    /// ```
     pub fn from_markers(
         markers: impl IntoIterator<Item = (A::Offset, Seconds)>,
         after: A::Slope,
@@ -333,6 +368,23 @@ impl<A: TimeAxis> TimeMap<A> {
     }
 
     /// Returns the source time at `x`.
+    ///
+    /// # Examples
+    ///
+    /// Inside the map, and before its first start:
+    ///
+    /// ```
+    /// use tutti_timeline::{SecondsPerSecond, TimeMap};
+    /// use tutti_units::Seconds;
+    ///
+    /// let s = Seconds::new;
+    /// let speed = SecondsPerSecond::new(2.0).unwrap();
+    /// let map: TimeMap<Seconds> = TimeMap::from_markers([(s(1.0), s(10.0))], speed)?;
+    /// assert_eq!(map.source_at(s(3.0)), s(14.0));
+    /// // The first segment's line goes back.
+    /// assert_eq!(map.source_at(s(0.0)), s(8.0));
+    /// # Ok::<(), tutti_timeline::TimeMapError>(())
+    /// ```
     #[must_use]
     pub fn source_at(&self, x: A::Offset) -> Seconds {
         self.segments[self.segment_at(x, &mut 0)].source_at(x)

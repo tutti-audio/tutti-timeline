@@ -14,6 +14,31 @@ const RAMP_GRID: u64 = 64;
 /// It has no jump and lies in one segment of the tempo map, and its beat and seconds grow by the
 /// same amount on each frame. So a player can work out one start and one step, instead of asking
 /// for every frame. [`Transport::runs`] and [`RunCursor::runs`] give them.
+///
+/// # Examples
+///
+/// At 120 BPM a frame is 1/24 000 of a beat, and 1/48 000 of a second:
+///
+/// ```
+/// use tutti_timeline::{Playback, Transport};
+/// use tutti_units::{Beat, Frame, Seconds};
+/// # use tutti_music::MeterMap;
+/// # use tutti_tempo::TempoMap;
+/// # use tutti_units::{Bpm, SampleRate, Samples};
+/// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+/// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+///
+/// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO };
+/// let transport = transport.with_playback(playing)?;
+/// let run = transport.runs(Frame::ZERO..Frame::new(512)).next().unwrap();
+///
+/// assert_eq!(run.frames(), Frame::ZERO..Frame::new(512));
+/// assert_eq!(run.beat_at(Frame::new(240)), Beat::new(0.01));
+/// assert_eq!(run.seconds_at(Frame::new(480)), Seconds::new(0.01));
+/// assert!((run.beats_per_frame().get() - 1.0 / 24_000.0).abs() < 1e-12);
+/// assert_eq!(run.seconds_per_frame(), Seconds::new(1.0 / 48_000.0));
+/// # Ok::<(), tutti_timeline::NotFinite>(())
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Run {
     start: Frame,
@@ -118,25 +143,32 @@ pub struct Runs<'a> {
 ///
 /// # Examples
 ///
-/// No jump while one snapshot plays:
+/// Only the cursor sees that a new snapshot moved the position:
 ///
 /// ```
-/// use tutti_music::MeterMap;
-/// use tutti_tempo::TempoMap;
 /// use tutti_timeline::{Playback, RunCursor, Transport};
-/// use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
+/// use tutti_units::{Beat, Frame};
+/// # use tutti_music::MeterMap;
+/// # use tutti_tempo::TempoMap;
+/// # use tutti_units::{Bpm, SampleRate, Samples};
+/// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+/// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+/// use tutti_timeline::{At, Command, Machine};
 ///
-/// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
 /// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO };
-/// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512))
-///     .with_playback(playing)?;
-///
+/// let mut machine = Machine::new(transport.with_playback(playing)?);
 /// let mut cursor = RunCursor::default();
-/// for run in cursor.runs(&transport, Frame::ZERO..Frame::new(512)) {
-///     assert!(!run.jumped());
-///     assert_eq!(run.beat_at(Frame::new(240)), Beat::new(0.01));
-/// }
-/// # Ok::<(), tutti_timeline::NotFinite>(())
+/// let first = Frame::ZERO..Frame::new(512);
+/// assert!(!cursor.runs(machine.transport(), first).next().unwrap().jumped());
+///
+/// // A seek, applied between two blocks.
+/// let seek = Command::Seek { to: Beat::new(8.0), at: At::NextBlock };
+/// machine.command(seek, Frame::new(512))?;
+/// machine.advance(Frame::new(512));
+/// let next = Frame::new(600)..Frame::new(1_024);
+/// assert!(!machine.transport().runs(next.clone()).next().unwrap().jumped());
+/// assert!(cursor.runs(machine.transport(), next).next().unwrap().jumped());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunCursor {

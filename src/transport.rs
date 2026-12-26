@@ -322,6 +322,23 @@ impl Transport {
     ///
     /// `rate` is the sample rate, in frames per second. `max_block` is the most frames your program
     /// renders at once, which is also the shortest a loop may be.
+    ///
+    /// # Examples
+    ///
+    /// Stopped on beat 0:
+    ///
+    /// ```
+    /// use tutti_music::MeterMap;
+    /// use tutti_tempo::TempoMap;
+    /// use tutti_timeline::{Playback, Transport};
+    /// use tutti_units::{Beat, Bpm, SampleRate, Samples};
+    ///
+    /// let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// let transport =
+    ///     Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// assert_eq!(transport.playback(), Playback::Stopped { beat: Beat::ZERO });
+    /// assert_eq!(transport.loop_region(), None);
+    /// ```
     #[must_use]
     pub fn new(tempo: TempoMap, meter: MeterMap, rate: SampleRate, max_block: Samples) -> Self {
         Self {
@@ -350,6 +367,28 @@ impl Transport {
     /// # Errors
     ///
     /// Returns [`NotFinite`] if the beat is NaN or infinite.
+    ///
+    /// # Examples
+    ///
+    /// Start from beat 8, and see a beat that is not a number refused:
+    ///
+    /// ```
+    /// use tutti_timeline::{Playback, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::new(8.0) };
+    /// let transport = transport.with_playback(playing)?;
+    /// assert_eq!(transport.position_at(Frame::new(24_000)).beat, Beat::new(9.0));
+    ///
+    /// let nowhere = Playback::Stopped { beat: Beat::new(f64::NAN) };
+    /// assert!(transport.with_playback(nowhere).is_err());
+    /// # Ok::<(), tutti_timeline::NotFinite>(())
+    /// ```
     pub fn with_playback(mut self, playback: Playback) -> Result<Self, NotFinite> {
         let (Playback::Stopped { beat } | Playback::Playing { from: beat, .. }) = playback;
         if !beat.get().is_finite() {
@@ -451,12 +490,57 @@ impl Transport {
     /// Unlike the `since` of [`Playback::Playing`], a seek, a loop change, a tempo change and a loop
     /// wrap leave it where it is. So what counts from it does not depend on what happened since, such
     /// as the grid of [`runs`](Self::runs) in a tempo ramp.
+    ///
+    /// # Examples
+    ///
+    /// A seek moves `since` and leaves the roll frame:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// machine.command(Command::Play { at: At::NextBlock }, Frame::new(100))?;
+    /// let seek = Command::Seek { to: Beat::new(8.0), at: At::Frame(Frame::new(900)) };
+    /// machine.command(seek, Frame::new(100))?;
+    /// machine.advance(Frame::new(900));
+    /// assert_eq!(machine.transport().roll_frame(), Some(Frame::new(100)));
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     #[must_use]
     pub fn roll_frame(&self) -> Option<Frame> {
         self.rolled_at
     }
 
     /// Returns how many times the position has been moved on purpose.
+    ///
+    /// # Examples
+    ///
+    /// A seek counts in both, and a loop wrap only in the jumps:
+    ///
+    /// ```
+    /// use tutti_timeline::{LoopRegion, Playback, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO };
+    /// let transport = transport
+    ///     .with_playback(playing)?
+    ///     .with_loop(LoopRegion::new(Beat::ZERO, Beat::new(4.0)))?;
+    /// // One wrap, and nothing was moved on purpose.
+    /// assert_eq!(transport.position_at(Frame::new(96_000)).jumps.get(), 1);
+    /// assert_eq!(transport.locates().get(), 0);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn locates(&self) -> Locates {
         self.locates
@@ -466,6 +550,28 @@ impl Transport {
     ///
     /// The [`Machine`](crate::Machine) counts them from the transport it was given. Commands applied
     /// on one frame count one each. Those that change nothing do not count.
+    ///
+    /// # Examples
+    ///
+    /// A play while playing changes nothing, so it does not count:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let play = Command::Play { at: At::NextBlock };
+    /// machine.command(play.clone(), Frame::ZERO)?;
+    /// machine.command(play, Frame::ZERO)?;
+    /// machine.advance(Frame::ZERO);
+    /// assert_eq!(machine.transport().change_count(), 1);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     #[must_use]
     pub fn change_count(&self) -> u64 {
         self.changes
@@ -556,6 +662,30 @@ impl Transport {
     /// That is this one, or the one made by the last queued change on or before `frame`. See
     /// [`next_change`](Self::next_change). Call it before reading a position from a snapshot that may
     /// have changes queued.
+    ///
+    /// # Examples
+    ///
+    /// Before and after a queued seek:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let seek = Command::Seek { to: Beat::new(8.0), at: At::Frame(Frame::new(500)) };
+    /// machine.command(seek, Frame::ZERO)?;
+    /// let transport = machine.transport();
+    ///
+    /// let beat = |frame| transport.at(frame).position_at(frame).beat;
+    /// assert_eq!(beat(Frame::new(499)), Beat::ZERO);
+    /// assert_eq!(beat(Frame::new(500)), Beat::new(8.0));
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     #[must_use]
     pub fn at(&self, frame: Frame) -> &Self {
         let mut transport = self;
@@ -732,6 +862,9 @@ impl Transport {
     /// let one = Beat::new(1.0);
     /// assert_eq!(transport.next_frame_at(one, Frame::ZERO), Some(Frame::new(24_000)));
     /// assert_eq!(transport.next_frame_at(one, Frame::new(24_001)), Some(Frame::new(120_000)));
+    ///
+    /// // Beat 6 is past the end of the loop: playback never gets there.
+    /// assert_eq!(transport.next_frame_at(Beat::new(6.0), Frame::ZERO), None);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -768,6 +901,8 @@ impl Transport {
     ///
     /// let sixteenth = BeatDuration::new(0.25);
     /// assert_eq!(transport.next_grid_frame(sixteenth, Frame::new(6_001)), Some(Frame::new(12_000)));
+    /// // A grid needs a length above zero.
+    /// assert_eq!(transport.next_grid_frame(BeatDuration::ZERO, Frame::ZERO), None);
     /// ```
     #[must_use]
     pub fn next_grid_frame(&self, grid: BeatDuration, from_frame: Frame) -> Option<Frame> {
@@ -1005,6 +1140,10 @@ impl Transport {
     ///     .with_loop(LoopRegion::new(Beat::ZERO, Beat::new(4.0)))?;
     /// let jumped = transport.jumps_between(Frame::ZERO, Frame::new(200_000));
     /// assert_eq!(jumped.frames(), [Frame::new(96_000), Frame::new(192_000)]);
+    ///
+    /// // Ten wraps: the first four are listed, and all are counted.
+    /// let long = transport.jumps_between(Frame::ZERO, Frame::new(960_001));
+    /// assert_eq!((long.frames().len(), long.total()), (4, 10));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -1043,6 +1182,23 @@ impl Transport {
     /// Returns how many frames a beat lasts at the tempo on frame `frame`.
     ///
     /// Returns `None` when that number does not fit in an `f64`.
+    ///
+    /// # Examples
+    ///
+    /// At 120 BPM and 48 kHz:
+    ///
+    /// ```
+    /// use tutti_timeline::Transport;
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let beat = transport.frames_per_beat_at(Frame::ZERO).unwrap();
+    /// assert_eq!(beat.get(), 24_000.0);
+    /// ```
     #[must_use]
     pub fn frames_per_beat_at(&self, frame: Frame) -> Option<FramesPerBeat> {
         self.position_at(frame).tempo.to_frames_per_beat(self.rate)

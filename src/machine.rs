@@ -128,6 +128,22 @@ impl Machine {
     /// Creates a machine that starts from `transport`, with no commands waiting.
     ///
     /// Any changes queued in `transport` are dropped.
+    ///
+    /// # Examples
+    ///
+    /// A new machine has nothing to do:
+    ///
+    /// ```
+    /// use tutti_timeline::{Machine, Transport};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let machine = Machine::new(transport);
+    /// assert_eq!((machine.pending(), machine.deadline()), (0, None));
+    /// ```
     #[must_use]
     pub fn new(mut transport: Transport) -> Self {
         let (clock, play_start) = match transport.playback() {
@@ -151,12 +167,56 @@ impl Machine {
     ///
     /// It is the transport as of the last change that [`advance`](Self::advance) applied. To read a
     /// later frame, go through [`Transport::at`].
+    ///
+    /// # Examples
+    ///
+    /// The snapshot itself changes when its moment is applied, but it lists the change before that:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, PlayState, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let later = Frame::new(48_000);
+    /// machine.command(Command::Play { at: At::Frame(later) }, Frame::ZERO)?;
+    ///
+    /// assert_eq!(machine.transport().position_at(later).state, PlayState::Stopped);
+    /// assert_eq!(machine.transport().at(later).position_at(later).state, PlayState::Playing);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     #[must_use]
     pub fn transport(&self) -> &Transport {
         &self.transport
     }
 
     /// Returns how many commands are waiting.
+    ///
+    /// # Examples
+    ///
+    /// A command waits until `advance` reaches its frame:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// machine.command(Command::Play { at: At::Frame(Frame::new(500)) }, Frame::ZERO)?;
+    /// machine.advance(Frame::new(499));
+    /// assert_eq!(machine.pending(), 1);
+    /// machine.advance(Frame::new(500));
+    /// assert_eq!(machine.pending(), 0);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     #[must_use]
     pub fn pending(&self) -> usize {
         self.pending.len()
@@ -166,6 +226,33 @@ impl Machine {
     ///
     /// A command is late when its time passed before it could take effect. That includes a beat that
     /// playback was moved past while the command waited.
+    ///
+    /// # Examples
+    ///
+    /// A frame that has been rendered is late, and "right away" never is:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let now = Frame::new(1_000);
+    /// machine.command(Command::Play { at: At::NextBlock }, now)?;
+    /// machine.advance(now);
+    /// assert_eq!(machine.late_commands(), 0);
+    ///
+    /// // Frame 10 is long gone: the stop happens now instead.
+    /// let stop = Command::Stop { at: At::Frame(Frame::new(10)), mode: tutti_timeline::StopMode::Pause };
+    /// machine.command(stop, now)?;
+    /// machine.advance(now);
+    /// assert_eq!(machine.late_commands(), 1);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     #[must_use]
     pub fn late_commands(&self) -> u64 {
         self.late
@@ -237,7 +324,7 @@ impl Machine {
     /// A seek queued for a frame shows up in the snapshot at once:
     ///
     /// ```
-    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_timeline::{At, Command, CommandError, Machine, Transport};
     /// use tutti_units::{Beat, Frame};
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
@@ -251,6 +338,12 @@ impl Machine {
     ///
     /// let transport = queued.transport.unwrap();
     /// assert_eq!(transport.at(Frame::new(500)).position_at(Frame::new(500)).beat, Beat::new(8.0));
+    /// assert_eq!(machine.pending(), 1);
+    ///
+    /// // A play cannot wait for a beat: a stopped song never reaches one.
+    /// let play = Command::Play { at: At::Beat(Beat::new(4.0)) };
+    /// let refused = machine.command(play.clone(), Frame::ZERO).unwrap_err();
+    /// assert_eq!(refused, CommandError::PlayAtBeat(play));
     /// assert_eq!(machine.pending(), 1);
     /// # Ok::<(), tutti_timeline::CommandError>(())
     /// ```
@@ -290,6 +383,31 @@ impl Machine {
     /// Returns `None` when nothing is waiting, or when what waits has no frame yet, such as a beat
     /// while the transport is stopped. A command already due gives the first frame it can take effect
     /// on.
+    ///
+    /// # Examples
+    ///
+    /// A beat has no frame while the song is stopped:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let seek = Command::Seek { to: Beat::ZERO, at: At::Beat(Beat::new(2.0)) };
+    /// machine.command(seek, Frame::ZERO)?;
+    /// assert_eq!((machine.pending(), machine.deadline()), (1, None));
+    ///
+    /// // Once the song plays, beat 2 is 48 000 frames in.
+    /// machine.command(Command::Play { at: At::NextBlock }, Frame::ZERO)?;
+    /// machine.advance(Frame::ZERO);
+    /// assert_eq!(machine.deadline(), Some(Frame::new(48_000)));
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     #[must_use]
     pub fn deadline(&self) -> Option<Frame> {
         self.pending
@@ -307,6 +425,26 @@ impl Machine {
     /// changes. It does change what [`command`](Self::command) accepts. A command stays
     /// [waiting](Self::pending), and takes a place in the queue, until `advance` passes its frame.
     /// Until then its loop or tempo map is also checked against new ones.
+    ///
+    /// # Examples
+    ///
+    /// Nothing changes until the frame of a command is reached:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// machine.command(Command::Play { at: At::Frame(Frame::new(500)) }, Frame::ZERO)?;
+    /// assert!(machine.advance(Frame::new(499)).is_none());
+    /// assert!(machine.advance(Frame::new(500)).is_some());
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     pub fn advance(&mut self, now: Frame) -> Option<&Transport> {
         self.finished.clear();
         let queued = self.pending.len();

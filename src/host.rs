@@ -128,6 +128,20 @@ impl HostTransport {
     ///
     /// `rate` is the sample rate. `max_block` is the most frames rendered at once, which is also the
     /// shortest a loop may be.
+    ///
+    /// # Examples
+    ///
+    /// Before the host has said anything:
+    ///
+    /// ```
+    /// use tutti_timeline::{HostTransport, PlayState};
+    /// use tutti_units::{Frame, SampleRate, Samples};
+    ///
+    /// let host = HostTransport::new(SampleRate::HZ_48000, Samples::new(512));
+    /// let position = host.transport().position_at(Frame::ZERO);
+    /// assert_eq!(position.state, PlayState::Stopped);
+    /// assert_eq!(position.tempo.get(), 120.0);
+    /// ```
     #[must_use]
     pub fn new(rate: SampleRate, max_block: Samples) -> Self {
         let tempo = TempoMap::constant(const { Bpm::new(120.0).unwrap() });
@@ -329,6 +343,23 @@ impl HostTransport {
     /// If both were created with the same sample rate and largest block, their transports are then
     /// equal. This way each reader of one host has a transport of its own, which nothing else changes
     /// while it reads.
+    ///
+    /// # Examples
+    ///
+    /// Hand the state to a second reader:
+    ///
+    /// ```
+    /// use tutti_timeline::{HostPosition, HostTransport};
+    /// use tutti_units::{Bpm, Frame, SampleRate, Samples};
+    ///
+    /// let new = || HostTransport::new(SampleRate::HZ_48000, Samples::new(512));
+    /// let (mut host, mut reader) = (new(), new());
+    /// let position = HostPosition { playing: true, tempo: Bpm::new(96.0), ..HostPosition::default() };
+    /// host.update(Frame::ZERO, position);
+    ///
+    /// reader.restore(&host.snapshot());
+    /// assert_eq!(reader.transport(), host.transport());
+    /// ```
     pub fn restore(&mut self, snapshot: &HostSnapshot) {
         // A snapshot holds what `snapshot` wrote, so none of the values is out of its range.
         if let Some(tempo) = Bpm::new(snapshot.tempo).filter(|tempo| *tempo != self.tempo()) {
