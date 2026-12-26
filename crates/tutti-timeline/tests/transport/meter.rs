@@ -192,7 +192,7 @@ fn a_queued_jump_is_restated_under_the_new_map() {
         assert_eq!(queued_jump(machine.transport()), pending(to, 96_000));
         let change = remeter(three_from_beat_2(), At::Frame(frame(30_000)));
         let given = machine.command(change, frame(1_000)).unwrap();
-        assert_eq!(queued_jump(given.unwrap()), pending(to, 48_000));
+        assert_eq!(queued_jump(given.transport.unwrap()), pending(to, 48_000));
         let changed = machine.advance(frame(30_000)).unwrap();
         assert_eq!(queued_jump(changed), pending(to, 48_000));
     }

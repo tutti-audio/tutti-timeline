@@ -16,7 +16,8 @@ fn pending(at: f64, on: u64, rolls: bool) -> Option<QueuedJump> {
 /// snapshot is returned exactly when it changed.
 fn give(machine: &mut Machine, command: Command, now: u64) -> Option<QueuedJump> {
     let before = machine.transport().clone();
-    let returned = machine.command(command, frame(now)).unwrap().cloned();
+    let returned = machine.command(command, frame(now)).unwrap();
+    let returned = returned.transport.cloned();
     let after = machine.transport();
     assert_eq!(returned.as_ref(), (before != *after).then_some(after));
     queued_jump(after)
@@ -115,7 +116,7 @@ fn the_earliest_start_or_seek_is_the_next_one() {
 }
 
 /// A play starts from where the stops queued before it leave the position, and one that finds
-/// the transport playing starts nothing. The play is given first and applies after the stop.
+/// the transport playing starts nothing.
 #[test]
 fn a_queued_play_starts_where_the_stops_before_it_leave_the_position() {
     for (mode, to) in [
@@ -128,9 +129,11 @@ fn a_queued_play_starts_where_the_stops_before_it_leave_the_position() {
         machine.command(seek(2.0, At::NextBlock), frame(0)).unwrap();
         machine.command(play(At::NextBlock), frame(0)).unwrap();
         machine.advance(frame(0)).unwrap();
-        assert_eq!(give(&mut machine, play(on(48_000)), 100), None, "{mode:?}");
+        let mut playing = machine.clone();
+        assert_eq!(give(&mut playing, play(on(48_000)), 100), None, "{mode:?}");
+        machine.command(stop(mode, on(24_000)), frame(100)).unwrap();
         assert_eq!(
-            give(&mut machine, stop(mode, on(24_000)), 100),
+            give(&mut machine, play(on(48_000)), 100),
             pending(to, 48_000, true),
             "{mode:?}"
         );

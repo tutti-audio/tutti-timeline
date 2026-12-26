@@ -2,7 +2,7 @@ use crate::at::At;
 use crate::loop_region::{LoopRegion, LoopTooShort};
 use tutti_music::MeterMap;
 use tutti_tempo::TempoMap;
-use tutti_units::Beat;
+use tutti_units::{Beat, Frame};
 
 /// Where a [`Command::Stop`] leaves the position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,7 +27,7 @@ pub enum Command {
         at: At,
     },
     /// Stops, and leaves the position where `mode` says. On a stopped transport it only moves
-    /// the position.
+    /// the position. It cancels the plays given before it that are still pending.
     Stop {
         /// When to stop.
         at: At,
@@ -104,6 +104,40 @@ impl Command {
             | Self::Meter { at, .. } => at,
         }
     }
+}
+
+/// The number of a command, given by [`Machine::command`](crate::Machine::command). A later command
+/// of the same machine has a greater one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CommandId(u64);
+
+impl CommandId {
+    pub(crate) const FIRST: Self = Self(0);
+
+    pub(crate) fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+}
+
+/// How a command ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CommandOutcome {
+    /// It took effect, also if that changed nothing, as a play while playing.
+    Applied {
+        /// The frame it took effect on.
+        frame: Frame,
+    },
+    /// It was a play, and a stop given after it took effect first.
+    Cancelled,
+}
+
+/// A command that is no longer pending, from [`Machine::finished`](crate::Machine::finished).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FinishedCommand {
+    /// The number of the command.
+    pub id: CommandId,
+    /// How it ended.
+    pub outcome: CommandOutcome,
 }
 
 /// Why [`Machine::command`](crate::Machine::command) refused a command. Each variant gives the

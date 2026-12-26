@@ -485,7 +485,7 @@ impl Transport {
     /// let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
     /// let mut machine = Machine::new(transport);
     /// let seek = Command::Seek { to: Beat::new(8.0), at: At::Frame(Frame::new(500)) };
-    /// let transport = machine.command(seek, Frame::ZERO)?.unwrap();
+    /// let transport = machine.command(seek, Frame::ZERO)?.transport.unwrap();
     ///
     /// assert_eq!(transport.position_at(Frame::new(499)).beat, Beat::ZERO);
     /// let (frame, after) = transport.next_change().unwrap();
@@ -533,7 +533,7 @@ impl Transport {
     ///     Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
     /// let mut machine = Machine::new(stopped);
     /// let play = Command::Play { at: At::Frame(Frame::new(500)) };
-    /// let transport = machine.command(play, Frame::ZERO)?.unwrap();
+    /// let transport = machine.command(play, Frame::ZERO)?.transport.unwrap();
     ///
     /// let mut spans = transport.spans(Frame::new(300)..Frame::new(812));
     /// let (before, stopped) = spans.next().unwrap();

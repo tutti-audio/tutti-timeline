@@ -67,6 +67,10 @@ So an app needs two frames, both of which its graph gives:
 A command that waits for a beat, a grid line or a bar line that playback does not reach has no frame, and is
 in no snapshot until another change gives it one.
 
+`Machine::command` gives each command a number, and [`Machine::finished`] says after each `advance`
+which ones took effect, and on which frame. A stop cancels the plays given before it that still
+wait.
+
 ## Runs
 
 A player that reads by position does not ask for the position of every frame.
