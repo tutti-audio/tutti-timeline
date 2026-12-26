@@ -48,7 +48,7 @@ pub use tutti_tempo;
 pub use tutti_units;
 
 pub use at::At;
-pub use command::{Command, CommandError, CommandId, CommandOutcome, FinishedCommand, StopMode};
+pub use command::{Command, CommandError, CommandId, CommandResult, FinishedCommand, StopMode};
 pub use locate::{Locate, NoSuchClip, Roll};
 pub use loop_region::{InvalidLoop, LoopRegion, LoopTooShort};
 pub use machine::{Machine, Queued};

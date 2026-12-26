@@ -1,5 +1,5 @@
 use crate::at::At;
-use crate::command::{Command, CommandError, CommandId, CommandOutcome, FinishedCommand, StopMode};
+use crate::command::{Command, CommandError, CommandId, CommandResult, FinishedCommand, StopMode};
 use crate::loop_region::LoopTooShort;
 use crate::transport::{Change, Playback, Transport};
 use alloc::sync::Arc;
@@ -158,7 +158,7 @@ impl Machine {
     /// # Examples
     ///
     /// ```
-    /// use tutti_timeline::{At, Command, CommandOutcome, Machine, StopMode, Transport};
+    /// use tutti_timeline::{At, Command, CommandResult, Machine, StopMode, Transport};
     /// use tutti_units::{Frame, SampleRate, Samples};
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
@@ -172,10 +172,10 @@ impl Machine {
     /// let stop = machine.command(stop, now)?.id;
     ///
     /// machine.advance(now);
-    /// let ends: Vec<_> = machine.finished().iter().map(|end| (end.id, end.outcome)).collect();
+    /// let ends: Vec<_> = machine.finished().iter().map(|end| (end.id, end.result)).collect();
     /// assert_eq!(ends, [
-    ///     (stop, CommandOutcome::Applied { frame: now }),
-    ///     (play, CommandOutcome::Cancelled),
+    ///     (stop, CommandResult::Applied { frame: now }),
+    ///     (play, CommandResult::Cancelled),
     /// ]);
     /// # Ok::<(), tutti_timeline::CommandError>(())
     /// ```
@@ -330,7 +330,7 @@ impl Machine {
                 self.late += u64::from(passed || frame < now);
                 self.finished.push(FinishedCommand {
                     id: pending.id,
-                    outcome: CommandOutcome::Applied { frame: now },
+                    result: CommandResult::Applied { frame: now },
                 });
                 if matches!(pending.command, Command::Stop { .. }) {
                     self.cancel_plays(&mut queue[..index]);
@@ -352,7 +352,7 @@ impl Machine {
             if let Some(play) = slot.take_if(is_play) {
                 self.finished.push(FinishedCommand {
                     id: play.id,
-                    outcome: CommandOutcome::Cancelled,
+                    result: CommandResult::Cancelled,
                 });
             }
         }

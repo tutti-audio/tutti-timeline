@@ -1,7 +1,7 @@
 //! What became of each command, and the plays that a stop cancels.
 
 use crate::common::*;
-use tutti_timeline::{At, Command, CommandId, CommandOutcome, Machine, Playback, StopMode};
+use tutti_timeline::{At, Command, CommandId, CommandResult, Machine, Playback, StopMode};
 use tutti_units::Beat;
 
 fn still() -> Machine {
@@ -30,13 +30,13 @@ fn on(at: u64) -> At {
 }
 
 /// How the commands ended that the last `advance` ended.
-fn ends(machine: &Machine) -> Vec<(CommandId, CommandOutcome)> {
+fn ends(machine: &Machine) -> Vec<(CommandId, CommandResult)> {
     let finished = machine.finished().iter();
-    finished.map(|end| (end.id, end.outcome)).collect()
+    finished.map(|end| (end.id, end.result)).collect()
 }
 
-fn applied(at: u64) -> CommandOutcome {
-    CommandOutcome::Applied { frame: frame(at) }
+fn applied(at: u64) -> CommandResult {
+    CommandResult::Applied { frame: frame(at) }
 }
 
 fn is_playing(machine: &Machine) -> bool {
@@ -105,7 +105,7 @@ fn a_stop_cancels_the_plays_that_wait() {
     assert!(machine.transport().next_change().is_none());
 
     machine.advance(frame(2_000));
-    let cancelled = CommandOutcome::Cancelled;
+    let cancelled = CommandResult::Cancelled;
     assert_eq!(
         ends(&machine),
         [
@@ -203,11 +203,11 @@ fn a_late_command_applies_in_the_order_given() {
         give(&mut machine, first, 1_000);
         if between {
             machine.advance(frame(1_000));
-            all.extend(machine.finished().iter().map(|end| end.outcome));
+            all.extend(machine.finished().iter().map(|end| end.result));
         }
         give(&mut machine, second, 1_000);
         machine.advance(frame(1_000));
-        all.extend(machine.finished().iter().map(|end| end.outcome));
+        all.extend(machine.finished().iter().map(|end| end.result));
         (all, is_playing(&machine))
     };
     for between in [false, true] {

@@ -2,7 +2,7 @@
 //! that stops being one fails to compile here.
 
 use tutti_timeline::{
-    At, Command, CommandError, CommandId, CommandOutcome, FinishedCommand, InvalidLoop, Jumped,
+    At, Command, CommandError, CommandId, CommandResult, FinishedCommand, InvalidLoop, Jumped,
     Jumps, Locate, Locates, LoopRegion, LoopTooShort, Machine, NoSuchClip, NotFinite, PlayState,
     Playback, Position, Queued, Roll, Run, RunCursor, Runs, SecondsPerBeat, SecondsPerSecond,
     Segment, StopMode, TimeMap, TimeMapError, Transport,
@@ -16,7 +16,7 @@ fn every_public_type_is_send_and_sync() {
     assert_send_sync::<Command>();
     assert_send_sync::<CommandError>();
     assert_send_sync::<CommandId>();
-    assert_send_sync::<CommandOutcome>();
+    assert_send_sync::<CommandResult>();
     assert_send_sync::<FinishedCommand>();
     assert_send_sync::<Machine>();
     assert_send_sync::<Queued<'static>>();
