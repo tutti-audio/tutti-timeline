@@ -164,6 +164,8 @@ impl HostTransport {
     ///
     /// Returns `true` if that changed the transport. `frame` is your engine's frame count and must not
     /// go backwards. A `beat` or `bar_start` that is NaN or infinite counts as missing.
+    ///
+    /// See [`HostTransport`](Self#examples) for an example.
     pub fn update(&mut self, frame: Frame, host: HostPosition) -> bool {
         let bar_start = host.bar_start.filter(|beat| beat.get().is_finite());
         let moved = self.follow(frame, &host);

@@ -39,17 +39,49 @@ pub enum PlayState {
 ///
 /// Keep the last count you read. When a new one differs, whatever you carried over from the old
 /// position no longer follows: a sounding note, a filter's state, audio read ahead.
+///
+/// # Examples
+///
+/// A seek adds one:
+///
+/// ```
+/// use tutti_timeline::{At, Command, Jumps, Machine};
+/// use tutti_units::{Beat, Frame};
+/// # use tutti_music::MeterMap;
+/// # use tutti_tempo::TempoMap;
+/// # use tutti_timeline::Transport;
+/// # use tutti_units::{Bpm, SampleRate, Samples};
+/// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+/// # let transport =
+/// #     Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+///
+/// let mut machine = Machine::new(transport);
+/// let before = machine.transport().position_at(Frame::ZERO).jumps;
+///
+/// let seek = Command::Seek { to: Beat::new(8.0), at: At::NextBlock };
+/// machine.command(seek, Frame::ZERO)?;
+/// machine.advance(Frame::ZERO);
+///
+/// let after = machine.transport().position_at(Frame::ZERO).jumps;
+/// assert_eq!(before, Jumps::new(0));
+/// assert_eq!(after.get(), before.get() + 1);
+/// # Ok::<(), tutti_timeline::CommandError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Jumps(u64);
 
 impl Jumps {
     /// Creates a count of `jumps`.
+    ///
+    /// See [`Jumps`](Self#examples) for an example.
     #[must_use]
     pub const fn new(jumps: u64) -> Self {
         Self(jumps)
     }
 
     /// Returns the count.
+    ///
+    /// See [`Jumps`](Self#examples) for an example.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
@@ -66,17 +98,49 @@ impl Jumps {
 /// A stop counts only if it moves the position. A loop wrap does not count. A player that
 /// prepares before playback starts reports the count it is ready for, and an older count means
 /// the position has moved since. See [`Locate`](crate::Locate).
+///
+/// # Examples
+///
+/// A seek adds one:
+///
+/// ```
+/// use tutti_timeline::{At, Command, Locates, Machine};
+/// use tutti_units::{Beat, Frame};
+/// # use tutti_music::MeterMap;
+/// # use tutti_tempo::TempoMap;
+/// # use tutti_timeline::Transport;
+/// # use tutti_units::{Bpm, SampleRate, Samples};
+/// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+/// # let transport =
+/// #     Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+///
+/// let mut machine = Machine::new(transport);
+/// let before = machine.transport().locates();
+///
+/// let seek = Command::Seek { to: Beat::new(8.0), at: At::NextBlock };
+/// machine.command(seek, Frame::ZERO)?;
+/// machine.advance(Frame::ZERO);
+///
+/// let after = machine.transport().locates();
+/// assert_eq!(before, Locates::new(0));
+/// assert_eq!(after.get(), before.get() + 1);
+/// # Ok::<(), tutti_timeline::CommandError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Locates(u64);
 
 impl Locates {
     /// Creates a count of `locates`.
+    ///
+    /// See [`Locates`](Self#examples) for an example.
     #[must_use]
     pub const fn new(locates: u64) -> Self {
         Self(locates)
     }
 
     /// Returns the count.
+    ///
+    /// See [`Locates`](Self#examples) for an example.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0

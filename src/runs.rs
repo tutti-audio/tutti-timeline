@@ -66,6 +66,8 @@ impl Run {
     /// Returns the position in beats on `frame`.
     ///
     /// A frame outside the run is read on the same straight line.
+    ///
+    /// See [`Run`](Self#examples) for an example.
     #[must_use]
     pub fn beat_at(&self, frame: Frame) -> Beat {
         self.beat + self.beats * self.after(frame)
@@ -74,6 +76,8 @@ impl Run {
     /// Returns the time in seconds from beat 0 to the position on `frame`, by the tempo map.
     ///
     /// A frame outside the run is read on the same straight line.
+    ///
+    /// See [`Run`](Self#examples) for an example.
     #[must_use]
     pub fn seconds_at(&self, frame: Frame) -> Seconds {
         self.seconds + self.seconds_step * self.after(frame)
@@ -186,6 +190,8 @@ impl RunCursor {
     ///
     /// An empty span has no run and is not remembered. The count is read by this call, not while you
     /// iterate. Queued changes are not applied: cut the span with [`Transport::spans`] first.
+    ///
+    /// See [`RunCursor`](Self#examples) for an example.
     pub fn runs<'a>(&mut self, transport: &'a Transport, span: Range<Frame>) -> Runs<'a> {
         let mut runs = Runs::new(transport, span.clone());
         if runs.next < runs.end {

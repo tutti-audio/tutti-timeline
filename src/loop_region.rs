@@ -15,6 +15,9 @@ use tutti_units::{Beat, BeatDuration, LoopRange, Samples};
 /// use tutti_units::{Beat, BeatDuration};
 ///
 /// let region = LoopRegion::new(Beat::new(4.0), Beat::new(12.0)).unwrap();
+/// assert_eq!(region.start(), Beat::new(4.0));
+/// assert_eq!(region.end(), Beat::new(12.0));
+/// assert_eq!(region.get(), Beat::new(4.0)..Beat::new(12.0));
 /// assert_eq!(region.length(), BeatDuration::new(8.0));
 /// assert!(LoopRegion::new(Beat::new(8.0), Beat::new(4.0)).is_none());
 /// ```
@@ -42,30 +45,40 @@ impl LoopRegion {
     /// Creates the loop from `start` up to `end`.
     ///
     /// Returns `None` if either beat is not finite, or `end` is not after `start`.
+    ///
+    /// See [`LoopRegion`](Self#examples) for an example.
     #[must_use]
     pub fn new(start: Beat, end: Beat) -> Option<Self> {
         LoopRange::new(start, end).map(Self)
     }
 
     /// Returns `start..end`.
+    ///
+    /// See [`LoopRegion`](Self#examples) for an example.
     #[must_use]
     pub fn get(self) -> Range<Beat> {
         self.start()..self.end()
     }
 
     /// Returns the first beat of the loop, where playback goes back to.
+    ///
+    /// See [`LoopRegion`](Self#examples) for an example.
     #[must_use]
     pub fn start(self) -> Beat {
         self.0.start()
     }
 
     /// Returns the beat where the loop ends, which is not part of it.
+    ///
+    /// See [`LoopRegion`](Self#examples) for an example.
     #[must_use]
     pub fn end(self) -> Beat {
         self.0.end()
     }
 
     /// Returns how long the loop is, in beats.
+    ///
+    /// See [`LoopRegion`](Self#examples) for an example.
     #[must_use]
     pub fn length(self) -> BeatDuration {
         self.0.length()
