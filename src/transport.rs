@@ -228,6 +228,27 @@ pub struct Transport {
     next: Option<Arc<Change>>,
 }
 
+/// What a transport has counted, as plain data.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Counts {
+    jumps: u64,
+    locates: u64,
+    changes: u64,
+    jumped_at: u64,
+    rolled_at: u64,
+    last_change_at: u64,
+    changes_before_last: u64,
+    /// Which of the frames there are: a bit each.
+    known: u64,
+}
+
+impl Counts {
+    const JUMPED: u64 = 1;
+    const ROLLED: u64 = 1 << 1;
+    const CHANGED: u64 = 1 << 2;
+}
+
 /// The laps of a loop, in frames after the frame playback counts from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Laps {
@@ -930,6 +951,13 @@ impl Transport {
         self.playback = playback;
     }
 
+    /// Counts a wrap on frame `now`, where the [`change`](Self::change) made there took the position
+    /// back to the loop's start: a jump, and no locate.
+    pub(crate) fn count_wrap(&mut self, now: Frame) {
+        self.jumps = self.jumps.after(1);
+        self.jumped_at = Some(now);
+    }
+
     /// The frame of the seek that made this snapshot, if it is inside one.
     pub(crate) fn jumped_at(&self) -> Option<Frame> {
         self.jumped_at
@@ -953,6 +981,47 @@ impl Transport {
     /// Replaces the meter map.
     pub(crate) fn set_meter(&mut self, meter: MeterMap) {
         self.meter = Arc::new(meter);
+    }
+
+    /// The tempo map, to change in place: it is cloned first only when another transport shares it.
+    pub(crate) fn tempo_mut(&mut self) -> &mut TempoMap {
+        Arc::make_mut(&mut self.tempo)
+    }
+
+    /// The meter map, to change in place, as [`tempo_mut`](Self::tempo_mut) gives the tempo's.
+    pub(crate) fn meter_mut(&mut self) -> &mut MeterMap {
+        Arc::make_mut(&mut self.meter)
+    }
+
+    pub(crate) fn counts(&self) -> Counts {
+        let flag = |set: bool, bit: u64| if set { bit } else { 0 };
+        let frame = |frame: Option<Frame>| frame.map_or(0, Frame::get);
+        let (last_change_at, changes_before_last) = self.last_change.unwrap_or_default();
+        Counts {
+            jumps: self.jumps.0,
+            locates: self.locates.0,
+            changes: self.changes,
+            jumped_at: frame(self.jumped_at),
+            rolled_at: frame(self.rolled_at),
+            last_change_at: last_change_at.get(),
+            changes_before_last,
+            known: flag(self.jumped_at.is_some(), Counts::JUMPED)
+                | flag(self.rolled_at.is_some(), Counts::ROLLED)
+                | flag(self.last_change.is_some(), Counts::CHANGED),
+        }
+    }
+
+    /// Puts `playback` in force with the counts of the transport `counts` are of.
+    pub(crate) fn restore(&mut self, playback: Playback, counts: Counts) {
+        let known = |bit: u64, frame: u64| (counts.known & bit != 0).then_some(Frame::new(frame));
+        self.playback = playback;
+        self.jumps = Jumps(counts.jumps);
+        self.locates = Locates(counts.locates);
+        self.changes = counts.changes;
+        self.jumped_at = known(Counts::JUMPED, counts.jumped_at);
+        self.rolled_at = known(Counts::ROLLED, counts.rolled_at);
+        self.last_change = known(Counts::CHANGED, counts.last_change_at)
+            .map(|frame| (frame, counts.changes_before_last));
     }
 
     pub(crate) fn stopped_beat(&self) -> Beat {

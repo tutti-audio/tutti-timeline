@@ -12,6 +12,8 @@
 //! - [`Machine`] queues [`Command`]s, each timed by an [`At`], and makes the snapshots. It has no
 //!   thread, clock or I/O. A snapshot holds the changes queued after it
 //!   ([`Transport::next_change`]), so that readers on different frames all change on the same one.
+//! - [`HostTransport`] follows a host that says where it is at each block, as a plugin's does,
+//!   in place of a [`Machine`].
 //! - A [`Locate`] gathers which players are prepared for a new position, and says when to
 //!   roll.
 //!
@@ -36,6 +38,7 @@ extern crate alloc;
 mod at;
 mod command;
 mod grid;
+mod host;
 mod locate;
 mod loop_region;
 mod machine;
@@ -49,6 +52,7 @@ pub use tutti_units;
 
 pub use at::At;
 pub use command::{Command, CommandError, CommandId, CommandResult, FinishedCommand, StopMode};
+pub use host::{HostPosition, HostSnapshot, HostTransport};
 pub use locate::{Locate, NoSuchClip, Roll};
 pub use loop_region::{InvalidLoop, LoopRegion, LoopTooShort};
 pub use machine::{Machine, Queued};

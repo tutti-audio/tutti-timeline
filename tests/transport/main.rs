@@ -9,6 +9,7 @@ mod common;
 mod bar;
 mod finished;
 mod grid;
+mod host;
 mod locate;
 mod loops;
 mod machine;

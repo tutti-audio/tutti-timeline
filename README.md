@@ -13,6 +13,9 @@ plays, and how often the position has jumped) for any frame, without allocating.
 takes commands that say when they take effect ([`At`]: a frame, a beat, the next bar, the
 next block) and makes the next snapshot when the caller reaches that frame.
 
+Inside a plugin the host decides instead: [`HostTransport`] makes the snapshot of what the host says
+at the start of each block, on the audio thread.
+
 ## Example
 
 A 4/4 transport at 120 BPM and 48 kHz, where a beat is 24 000 frames. Start it on the next
@@ -162,6 +165,7 @@ without any additional terms or conditions.
 [`Transport`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html
 [`Machine`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Machine.html
 [`TimeMap`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.TimeMap.html
+[`HostTransport`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.HostTransport.html
 [`Locate`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Locate.html
 [`Transport::locates`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Transport.html#method.locates
 [`Run`]: https://docs.rs/tutti-timeline/latest/tutti_timeline/struct.Run.html
