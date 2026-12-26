@@ -33,13 +33,13 @@ pub enum At {
     Frame(Frame),
     /// At a position in the song, counted in beats.
     ///
-    /// It has a frame only while the transport plays. A change of tempo or loop before it moves that
-    /// frame.
+    /// It has a frame only while the transport plays. A change of tempo or loop before it moves
+    /// that frame.
     Beat(Beat),
     /// On the next multiple of a length in beats, such as the next sixteenth note.
     ///
-    /// [`Transport::next_grid_frame`](crate::Transport::next_grid_frame) says where the multiples are
-    /// counted from. A change of time signature does not change the length. For bars, use
+    /// [`Transport::next_grid_frame`](crate::Transport::next_grid_frame) says where the multiples
+    /// are counted from. A change of time signature does not change the length. For bars, use
     /// [`NextBar`](Self::NextBar).
     NextGrid(BeatDuration),
     /// On the next bar line: "start on the next bar".
@@ -78,9 +78,9 @@ pub enum At {
     /// the tempo map, with no loop, whatever the position is.
     ///
     /// With a loop, only the lines that playback reaches count: the loop's start does, its end does
-    /// not. A loop shorter than a bar with a line inside reaches that line once each time round. With
-    /// no line inside, the command waits with no [deadline](crate::Machine::deadline) once earlier
-    /// lines have passed. A change of loop or meter gives it one.
+    /// not. A loop shorter than a bar with a line inside reaches that line once each time round.
+    /// With no line inside, the command waits with no [deadline](crate::Machine::deadline) once
+    /// earlier lines have passed. A change of loop or meter gives it one.
     ///
     /// See [`Transport::next_bar_frame`](crate::Transport::next_bar_frame).
     NextBar,

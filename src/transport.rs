@@ -177,7 +177,8 @@ pub struct Position {
 pub struct GridPosition {
     /// The number of the last line reached.
     pub index: i64,
-    /// How far past that line, as a part of the grid's length, in `0.0..1.0`. Exactly 0 on the line.
+    /// How far past that line, as a part of the grid's length, in `0.0..1.0`. Exactly 0 on the
+    /// line.
     pub fraction: f64,
 }
 
@@ -425,8 +426,8 @@ impl Transport {
     /// Returns this transport with `playback` in place of its current state.
     ///
     /// Queued changes are dropped, and no jump is counted. A playing state starts its
-    /// [`roll_frame`](Self::roll_frame) at its `since`. A [`Machine`](crate::Machine) is the usual way
-    /// to change a transport; this sets one up directly.
+    /// [`roll_frame`](Self::roll_frame) at its `since`. A [`Machine`](crate::Machine) is the usual
+    /// way to change a transport; this sets one up directly.
     ///
     /// # Errors
     ///
@@ -473,8 +474,8 @@ impl Transport {
     ///
     /// # Errors
     ///
-    /// Returns [`LoopTooShort`] if the loop lasts fewer frames than the largest block, at this tempo
-    /// and sample rate, or fewer than one frame.
+    /// Returns [`LoopTooShort`] if the loop lasts fewer frames than the largest block, at this
+    /// tempo and sample rate, or fewer than one frame.
     ///
     /// # Examples
     ///
@@ -551,9 +552,9 @@ impl Transport {
 
     /// Returns the frame on which playing last started from stopped, or `None` while stopped.
     ///
-    /// Unlike the `since` of [`Playback::Playing`], a seek, a loop change, a tempo change and a loop
-    /// wrap leave it where it is. So what counts from it does not depend on what happened since, such
-    /// as the grid of [`runs`](Self::runs) in a tempo ramp.
+    /// Unlike the `since` of [`Playback::Playing`], a seek, a loop change, a tempo change and a
+    /// loop wrap leave it where it is. So what counts from it does not depend on what happened
+    /// since, such as the grid of [`runs`](Self::runs) in a tempo ramp.
     ///
     /// # Examples
     ///
@@ -612,8 +613,8 @@ impl Transport {
 
     /// Returns how many changes made this snapshot.
     ///
-    /// The [`Machine`](crate::Machine) counts them from the transport it was given. Commands applied
-    /// on one frame count one each. Those that change nothing do not count.
+    /// The [`Machine`](crate::Machine) counts them from the transport it was given. Commands
+    /// applied on one frame count one each. Those that change nothing do not count.
     ///
     /// # Examples
     ///
@@ -645,8 +646,8 @@ impl Transport {
     ///
     /// Use it to find out whether you heard of a change too late. Suppose you rendered the frames
     /// before `frame` under one count, and a later snapshot gives a higher one: a change came late.
-    /// An equal count does not prove that nothing came late, because a late change can leave a queued
-    /// one with nothing to change.
+    /// An equal count does not prove that nothing came late, because a late change can leave a
+    /// queued one with nothing to change.
     ///
     /// Of the frames that applied changes came on, only the last is kept, and earlier changes count
     /// as before `frame`. So the answer is exact from the frame the
@@ -724,8 +725,8 @@ impl Transport {
     /// Returns the transport in force on frame `frame`, taking queued changes into account.
     ///
     /// That is this one, or the one made by the last queued change on or before `frame`. See
-    /// [`next_change`](Self::next_change). Call it before reading a position from a snapshot that may
-    /// have changes queued.
+    /// [`next_change`](Self::next_change). Call it before reading a position from a snapshot that
+    /// may have changes queued.
     ///
     /// # Examples
     ///
@@ -834,8 +835,8 @@ impl Transport {
 
     /// Returns where the song is on frame `frame`.
     ///
-    /// A stopped transport reads the same on every frame. Queued changes are not applied: go through
-    /// [`at`](Self::at) first.
+    /// A stopped transport reads the same on every frame. Queued changes are not applied: go
+    /// through [`at`](Self::at) first.
     ///
     /// # Examples
     ///
@@ -897,8 +898,8 @@ impl Transport {
     /// Returns the first frame, `from_frame` or later, on which playback reaches `beat`.
     ///
     /// It follows loop wraps: once this time round has passed the beat, it gives the next one. A
-    /// beat in the loop's last frame, too close to the end to have a frame of its own, is reached on
-    /// the wrap.
+    /// beat in the loop's last frame, too close to the end to have a frame of its own, is reached
+    /// on the wrap.
     ///
     /// Returns `None` when playback never gets there:
     ///
@@ -940,15 +941,17 @@ impl Transport {
     /// Returns the first frame, `from_frame` or later, on which a line of the grid falls.
     ///
     /// The grid has a line every `grid` beats, such as 0.25 for sixteenth notes in 4/4. Lines are
-    /// counted from the last change of time signature, and each change is itself a line. So a grid as
-    /// long as a bar gives the bar lines while that signature lasts. A change of signature does not
-    /// change `grid`. For bar lines under any meter map use [`next_bar_frame`](Self::next_bar_frame).
+    /// counted from the last change of time signature, and each change is itself a line. So a grid
+    /// as long as a bar gives the bar lines while that signature lasts. A change of signature does
+    /// not change `grid`. For bar lines under any meter map use
+    /// [`next_bar_frame`](Self::next_bar_frame).
     ///
-    /// A stopped transport has no moving position. Its grid is laid on the engine's clock: beat 0 on
-    /// frame 0, by the tempo map, with no loop. A quantized start from stopped falls on that grid.
+    /// A stopped transport has no moving position. Its grid is laid on the engine's clock: beat 0
+    /// on frame 0, by the tempo map, with no loop. A quantized start from stopped falls on that
+    /// grid.
     ///
-    /// Returns `None` when `grid` is not a finite length above zero, or no line is ever reached. That
-    /// happens in a loop with no line inside it, once earlier lines have passed.
+    /// Returns `None` when `grid` is not a finite length above zero, or no line is ever reached.
+    /// That happens in a loop with no line inside it, once earlier lines have passed.
     ///
     /// # Examples
     ///
@@ -1029,9 +1032,9 @@ impl Transport {
 
     /// Returns where the song position `beat` is on the grid of `grid`.
     ///
-    /// The lines are those of [`next_grid_frame`](Self::next_grid_frame), on the song itself. Only the
-    /// meter map decides the answer, not the playback or the loop. A beat a rounding step from a line
-    /// is on it.
+    /// The lines are those of [`next_grid_frame`](Self::next_grid_frame), on the song itself. Only
+    /// the meter map decides the answer, not the playback or the loop. A beat a rounding step from
+    /// a line is on it.
     ///
     /// Returns `None` when `grid` is not a finite length above zero, or `beat` is not finite. The
     /// work grows with the number of meter changes, and nothing allocates.
@@ -1045,8 +1048,8 @@ impl Transport {
     ///
     /// # The fraction
     ///
-    /// It is measured in lengths of `grid`. Where a meter change comes less than `grid` after a line,
-    /// the fraction stops short of 1: the change is the next line, and reads 0.
+    /// It is measured in lengths of `grid`. Where a meter change comes less than `grid` after a
+    /// line, the fraction stops short of 1: the change is the next line, and reads 0.
     ///
     /// # Examples
     ///
@@ -1074,11 +1077,11 @@ impl Transport {
     ///
     /// While playing, this is [`grid_position_of`](Self::grid_position_of) at the position on that
     /// frame, with one exception. A line usually falls between two frames, so the frame that
-    /// [`next_grid_frame`](Self::next_grid_frame) returns reads up to a frame past it. On that frame,
-    /// you get the line's index and a fraction of exactly 0.
+    /// [`next_grid_frame`](Self::next_grid_frame) returns reads up to a frame past it. On that
+    /// frame, you get the line's index and a fraction of exactly 0.
     ///
-    /// A line in the last frame of a loop, with no frame before the wrap, is read on the wrap. That is
-    /// unless another line falls on that frame in the new time round.
+    /// A line in the last frame of a loop, with no frame before the wrap, is read on the wrap. That
+    /// is unless another line falls on that frame in the new time round.
     ///
     /// A frame before the one playback counts from reads as that one. A stopped transport reads the
     /// grid on the engine's clock, so its answer moves with `frame`. For the place a stopped
@@ -1292,8 +1295,8 @@ impl Transport {
         self.playback = playback;
     }
 
-    /// Counts a wrap on frame `now`, where the [`change`](Self::change) made there took the position
-    /// back to the loop's start: a jump, and no locate.
+    /// Counts a wrap on frame `now`, where the [`change`](Self::change) made there took the
+    /// position back to the loop's start: a jump, and no locate.
     pub(crate) fn count_wrap(&mut self, now: Frame) {
         self.jumps = self.jumps.after(1);
         self.jumped_at = Some(now);

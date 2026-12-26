@@ -75,8 +75,8 @@ pub enum Command {
     /// Stops, and leaves the position where `mode` says.
     ///
     /// On a stopped transport it only moves the position. It also cancels the plays given before it
-    /// that are still waiting, even if already stopped. Plays given after it are not cancelled, and no
-    /// other command cancels anything.
+    /// that are still waiting, even if already stopped. Plays given after it are not cancelled, and
+    /// no other command cancels anything.
     Stop {
         /// When to stop.
         at: At,
@@ -119,8 +119,8 @@ pub enum Command {
     },
     /// Replaces the tempo map, which says how fast the song goes at each beat.
     ///
-    /// The position does not jump: the beat on the frame of the change stays, and the new map carries
-    /// on from there.
+    /// The position does not jump: the beat on the frame of the change stays, and the new map
+    /// carries on from there.
     Tempo {
         /// The new tempo map.
         map: TempoMap,
@@ -137,8 +137,9 @@ pub enum Command {
     /// The new map numbers all bars from beat 0, those before the position too. Nothing is carried
     /// over from the old map.
     ///
-    /// A map made with [`MeterMap::with_change_at`] keeps the changes before a beat, so earlier bars
-    /// keep their numbers. The change starts a bar, and a bar it cuts short still counts as one.
+    /// A map made with [`MeterMap::with_change_at`] keeps the changes before a beat, so earlier
+    /// bars keep their numbers. The change starts a bar, and a bar it cuts short still counts as
+    /// one.
     ///
     /// The new snapshot reads every frame by the new map, even a frame before the change.
     ///
@@ -146,15 +147,15 @@ pub enum Command {
     ///
     /// A command at [`At::NextBar`] or [`At::NextGrid`] moves to the lines of the new map. It takes
     /// effect on the first of them at or after the frame of this change, which can be earlier or
-    /// later than before. A line the new map puts before that frame is skipped, and the command is not
-    /// late for it. A grid keeps the length in beats that its command named.
+    /// later than before. A line the new map puts before that frame is skipped, and the command is
+    /// not late for it. A grid keeps the length in beats that its command named.
     ///
-    /// Everything due on one frame is found before any of it applies. So a command due on that frame
-    /// by a line of the old map still applies there.
+    /// Everything due on one frame is found before any of it applies. So a command due on that
+    /// frame by a line of the old map still applies there.
     ///
-    /// Those commands then apply in the order given. Of several meter maps the last one stays, and a
-    /// tempo map and a meter map do not affect each other. A meter change timed by a bar or grid line
-    /// is itself due on a line of the map it replaces.
+    /// Those commands then apply in the order given. Of several meter maps the last one stays, and
+    /// a tempo map and a meter map do not affect each other. A meter change timed by a bar or grid
+    /// line is itself due on a line of the map it replaces.
     Meter {
         /// The new meter map.
         map: MeterMap,

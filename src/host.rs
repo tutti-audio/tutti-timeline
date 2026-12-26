@@ -5,11 +5,12 @@ use tutti_music::{MeterMap, TimeSignature};
 use tutti_tempo::{FRAME_TOLERANCE, TempoMap};
 use tutti_units::{Beat, BeatDuration, Bpm, Frame, SampleRate, Samples};
 
-/// The beats that rounding alone puts between two readings of one position: far below a frame at any
-/// tempo, and twice the step of the coarsest position a plugin format has (2^-31 of a beat).
+/// The beats that rounding alone puts between two readings of one position: far below a frame at
+/// any tempo, and twice the step of the coarsest position a plugin format has (2^-31 of a beat).
 const ROUNDING: f64 = 1e-9;
 
-/// What a host, such as a DAW running your plugin, says about its transport at the start of a block.
+/// What a host, such as a DAW running your plugin, says about its transport at the start of a
+/// block.
 ///
 /// A `beat`, `tempo` or `signature` left as `None` is one the host does not give.
 /// [`HostTransport::update`] keeps the last value, and a missing position moves on at the tempo.
@@ -126,8 +127,8 @@ pub struct HostTransport {
 impl HostTransport {
     /// Creates a transport stopped on beat 0, at 120 BPM and in 4/4 until the host says otherwise.
     ///
-    /// `rate` is the sample rate. `max_block` is the most frames rendered at once, which is also the
-    /// shortest a loop may be.
+    /// `rate` is the sample rate. `max_block` is the most frames rendered at once, which is also
+    /// the shortest a loop may be.
     ///
     /// # Examples
     ///
@@ -162,8 +163,8 @@ impl HostTransport {
 
     /// Takes what the host says about the block that starts on `frame`.
     ///
-    /// Returns `true` if that changed the transport. `frame` is your engine's frame count and must not
-    /// go backwards. A `beat` or `bar_start` that is NaN or infinite counts as missing.
+    /// Returns `true` if that changed the transport. `frame` is your engine's frame count and must
+    /// not go backwards. A `beat` or `bar_start` that is NaN or infinite counts as missing.
     ///
     /// See [`HostTransport`](Self#examples) for an example.
     pub fn update(&mut self, frame: Frame, host: HostPosition) -> bool {
@@ -343,8 +344,8 @@ impl HostTransport {
     /// Takes over the state that `snapshot` was made from.
     ///
     /// If both were created with the same sample rate and largest block, their transports are then
-    /// equal. This way each reader of one host has a transport of its own, which nothing else changes
-    /// while it reads.
+    /// equal. This way each reader of one host has a transport of its own, which nothing else
+    /// changes while it reads.
     ///
     /// # Examples
     ///

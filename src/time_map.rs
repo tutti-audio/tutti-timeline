@@ -123,7 +123,8 @@ pub enum TimeMapError {
     /// There are more than [`TimeMap::CAPACITY`] segments.
     #[error("a time map holds no more than 4096 segments")]
     TooManySegments,
-    /// A start or source time is NaN or infinite, or the segment before reaches no finite source time here.
+    /// A start or source time is NaN or infinite, or the segment before reaches no finite source
+    /// time here.
     #[error("segment {index} of a time map is not finite")]
     NotFinite {
         /// The segment or marker, counted from 0.
@@ -135,7 +136,8 @@ pub enum TimeMapError {
         /// The segment or marker, counted from 0.
         index: usize,
     },
-    /// No speed leads from the marker before to this one: its source time is not later, or is too much later for an `f64`.
+    /// No speed leads from the marker before to this one: its source time is not later, or is too
+    /// much later for an `f64`.
     #[error("marker {index} of a time map has no later source time than the one before")]
     NotRising {
         /// The marker, counted from 0.
@@ -198,8 +200,8 @@ impl<A: TimeAxis> TimeMap<A> {
 
     /// How far apart in source time two segments may meet and still count as one place.
     ///
-    /// It is a nanosecond: more than the rounding of a computed speed, and less than a thousandth of
-    /// a frame at any sample rate up to 1 MHz.
+    /// It is a nanosecond: more than the rounding of a computed speed, and less than a thousandth
+    /// of a frame at any sample rate up to 1 MHz.
     pub const TOLERANCE: Seconds = Seconds::new(1e-9);
 
     /// Creates a map from `segments`, given in order.
@@ -256,8 +258,8 @@ impl<A: TimeAxis> TimeMap<A> {
     ///
     /// # Errors
     ///
-    /// As [`new`](Self::new), plus [`TimeMapError::NotRising`] if a marker's source time is not later
-    /// than the one before.
+    /// As [`new`](Self::new), plus [`TimeMapError::NotRising`] if a marker's source time is not
+    /// later than the one before.
     ///
     /// # Examples
     ///
@@ -327,8 +329,8 @@ impl<A: TimeAxis> TimeMap<A> {
     /// That is the last one starting at or before `x`, or the first if `x` is before every start or
     /// is NaN.
     ///
-    /// `hint` is where the last answer was. It and the next segment are tried first, so reading along
-    /// the map takes no search. Any value is a valid hint, and it is set to the answer.
+    /// `hint` is where the last answer was. It and the next segment are tried first, so reading
+    /// along the map takes no search. Any value is a valid hint, and it is set to the answer.
     ///
     /// # Examples
     ///
@@ -392,8 +394,8 @@ impl<A: TimeAxis> TimeMap<A> {
 
     /// Returns `true` if the source jumps where segment number `index` starts.
     ///
-    /// That is when the segment before ends more than [`TOLERANCE`](Self::TOLERANCE) away from where
-    /// this one begins. It is `false` for the first segment and for a number past the last.
+    /// That is when the segment before ends more than [`TOLERANCE`](Self::TOLERANCE) away from
+    /// where this one begins. It is `false` for the first segment and for a number past the last.
     ///
     /// # Examples
     ///

@@ -57,7 +57,8 @@ impl Run {
         self.start..self.end
     }
 
-    /// Returns `true` if the position jumps on the run's first frame: it does not follow on from the frame before.
+    /// Returns `true` if the position jumps on the run's first frame: it does not follow on from
+    /// the frame before.
     #[must_use]
     pub fn jumped(&self) -> bool {
         self.jumped
@@ -89,7 +90,8 @@ impl Run {
         self.beats
     }
 
-    /// Returns how far the seconds move in one frame: the length of a frame while playing, and zero while stopped.
+    /// Returns how far the seconds move in one frame: the length of a frame while playing, and zero
+    /// while stopped.
     #[must_use]
     pub fn seconds_per_frame(&self) -> Seconds {
         self.seconds_step
@@ -184,12 +186,12 @@ impl RunCursor {
     /// Returns the runs of `span`, which follows the span given before.
     ///
     /// The first run [jumped](Run::jumped) when the jump count on its first frame differs from the
-    /// one on the last frame of the span before. That is a wrap there, or a new snapshot with a seek.
-    /// The first span a cursor reads reports no jump on its first frame. Later runs of a span jumped
-    /// where the loop wraps.
+    /// one on the last frame of the span before. That is a wrap there, or a new snapshot with a
+    /// seek. The first span a cursor reads reports no jump on its first frame. Later runs of a span
+    /// jumped where the loop wraps.
     ///
-    /// An empty span has no run and is not remembered. The count is read by this call, not while you
-    /// iterate. Queued changes are not applied: cut the span with [`Transport::spans`] first.
+    /// An empty span has no run and is not remembered. The count is read by this call, not while
+    /// you iterate. Queued changes are not applied: cut the span with [`Transport::spans`] first.
     ///
     /// See [`RunCursor`](Self#examples) for an example.
     pub fn runs<'a>(&mut self, transport: &'a Transport, span: Range<Frame>) -> Runs<'a> {
@@ -209,9 +211,10 @@ impl RunCursor {
 impl Transport {
     /// Returns the [`Run`]s of `span`: its frames cut where the position stops moving evenly.
     ///
-    /// A run [jumped](Run::jumped) where [`jumps_between`](Self::jumps_between) lists a jump. If you
-    /// read one span after another and need to see a jump made by a new snapshot, keep a
-    /// [`RunCursor`]. Queued changes are not applied: cut the span with [`spans`](Self::spans) first.
+    /// A run [jumped](Run::jumped) where [`jumps_between`](Self::jumps_between) lists a jump. If
+    /// you read one span after another and need to see a jump made by a new snapshot, keep a
+    /// [`RunCursor`]. Queued changes are not applied: cut the span with [`spans`](Self::spans)
+    /// first.
     ///
     /// # Examples
     ///

@@ -224,8 +224,8 @@ impl Machine {
 
     /// Returns how many applied commands were late, since the machine was made.
     ///
-    /// A command is late when its time passed before it could take effect. That includes a beat that
-    /// playback was moved past while the command waited.
+    /// A command is late when its time passed before it could take effect. That includes a beat
+    /// that playback was moved past while the command waited.
     ///
     /// # Examples
     ///
@@ -298,17 +298,17 @@ impl Machine {
     ///
     /// Returns the command's number, and the new snapshot if queuing it changed the snapshot.
     /// `from` is the first frame that no reader has rendered: see
-    /// [the two frames](Self#the-two-frames). A `from` before the last change is read as the frame of
-    /// that change.
+    /// [the two frames](Self#the-two-frames). A `from` before the last change is read as the frame
+    /// of that change.
     ///
     /// # Loops and tempo
     ///
     /// A loop must be at least as long as the largest block at every tempo it could meet. So a new
-    /// loop is checked against the current tempo map and each waiting one. A new tempo map is checked
-    /// against the current loop and each waiting one.
+    /// loop is checked against the current tempo map and each waiting one. A new tempo map is
+    /// checked against the current loop and each waiting one.
     ///
-    /// This way a queued command cannot fail later. It also refuses some pairs that the order of the
-    /// queue would never put together.
+    /// This way a queued command cannot fail later. It also refuses some pairs that the order of
+    /// the queue would never put together.
     ///
     /// # Errors
     ///
@@ -381,8 +381,8 @@ impl Machine {
     /// Returns the frame of the next waiting command, if one has a frame.
     ///
     /// Returns `None` when nothing is waiting, or when what waits has no frame yet, such as a beat
-    /// while the transport is stopped. A command already due gives the first frame it can take effect
-    /// on.
+    /// while the transport is stopped. A command already due gives the first frame it can take
+    /// effect on.
     ///
     /// # Examples
     ///
@@ -421,8 +421,8 @@ impl Machine {
     /// Returns the new snapshot if the snapshot changed. `now` is the number of frames that every
     /// reader has rendered: see [the two frames](Self#the-two-frames).
     ///
-    /// When you call this does not change what readers hear, because the snapshot already listed the
-    /// changes. It does change what [`command`](Self::command) accepts. A command stays
+    /// When you call this does not change what readers hear, because the snapshot already listed
+    /// the changes. It does change what [`command`](Self::command) accepts. A command stays
     /// [waiting](Self::pending), and takes a place in the queue, until `advance` passes its frame.
     /// Until then its loop or tempo map is also checked against new ones.
     ///
