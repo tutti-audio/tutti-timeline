@@ -1,37 +1,61 @@
-[workspace]
-resolver = "3"
-members = ["crates/*"]
-
-[workspace.package]
+[package]
+name = "tutti-timeline"
+version = "0.1.0"
 edition = "2024"
 # Equals the pinned development toolchain in `rust-toolchain.toml`.
 rust-version = "1.100"
+description = "The playback state of an audio timeline as plain values, and the sans-IO state machine that changes it on exact frames"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tutti-audio/tutti-timeline"
+readme = "README.md"
+include = ["/src/", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+keywords = ["audio", "transport", "daw", "sequencer", "no_std"]
+categories = ["multimedia::audio", "no-std"]
 
-[workspace.dependencies]
-# The sibling repositories are git dependencies, pinned by revision, until they are on
-# crates.io. tutti-units' crates share one revision.
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "07e77f48e05c94cc8afdfb6f98e0539a59d60da0", version = "0.1.0" }
-tutti-tempo = { git = "https://github.com/tutti-audio/tutti-units", rev = "07e77f48e05c94cc8afdfb6f98e0539a59d60da0", version = "0.1.0" }
-tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "07e77f48e05c94cc8afdfb6f98e0539a59d60da0", version = "0.1.0" }
-# The range contract every range-checked type is tested against; a test helper, never published.
-tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "07e77f48e05c94cc8afdfb6f98e0539a59d60da0" }
-# `no_std`: the `Error` derive of the crate's error types, with core's `Error`.
-thiserror = { version = "2", default-features = false }
-
-[workspace.lints.rustdoc]
+[lints.rustdoc]
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 # `cfg(docsrs)` (docs.rs) is set from outside the build.
-[workspace.lints.rust]
+[lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
 missing_docs = "warn"
 missing_debug_implementations = "deny"
 unreachable_pub = "deny"
 
-[workspace.lints.clippy]
+[lints.clippy]
 missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 debug_assert_with_mut_call = "warn"
+
+[features]
+default = []
+# `Serialize`/`Deserialize` on `At`, `LoopRegion`, `TimeMap` and its slopes, each read back
+# through its own check, with the unit newtypes they are built from, and on `StopMode`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-tempo/serde", "tutti-music/serde"]
+
+[dependencies]
+# The sibling repositories are git dependencies, pinned by revision, until they are on
+# crates.io. tutti-units' crates share one revision.
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "07e77f48e05c94cc8afdfb6f98e0539a59d60da0", version = "0.1.0" }
+# Beats and frames are converted by the tempo map; bars are named by the meter map.
+tutti-tempo = { git = "https://github.com/tutti-audio/tutti-units", rev = "07e77f48e05c94cc8afdfb6f98e0539a59d60da0", version = "0.1.0" }
+tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "07e77f48e05c94cc8afdfb6f98e0539a59d60da0", version = "0.1.0" }
+# Rounding and floor in pure Rust, so a figure does not depend on the platform's C library.
+libm = "0.2.15"
+# The fixed-capacity queue of pending commands.
+arrayvec = { version = "0.7.6", default-features = false }
+serde = { version = "1.0.200", optional = true, default-features = false, features = ["alloc", "derive"] }
+# `no_std`: the `Error` derive of the crate's error types, with core's `Error`.
+thiserror = { version = "2", default-features = false }
+
+[dev-dependencies]
+# The range contract every range-checked type is tested against; a test helper, never published.
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "07e77f48e05c94cc8afdfb6f98e0539a59d60da0" }
+assert_no_alloc = { version = "1.1.2", default-features = false }
+serde = { version = "1.0.200", default-features = false }
+serde_json = "1.0.100"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
