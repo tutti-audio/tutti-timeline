@@ -192,3 +192,28 @@ fn a_full_queue_ends_in_one_call() {
     assert!(ids.iter().all(|id| *id < next));
     assert_eq!(machine.finished().len(), Machine::CAPACITY);
 }
+
+/// A late command takes its turn by when it was given, not by the time it names: the end is the
+/// same as with an `advance` between the two.
+#[test]
+fn a_late_command_applies_in_the_order_given() {
+    let run = |first: Command, second: Command, between: bool| {
+        let mut machine = still();
+        let mut all = Vec::new();
+        give(&mut machine, first, 1_000);
+        if between {
+            machine.advance(frame(1_000));
+            all.extend(machine.finished().iter().map(|end| end.outcome));
+        }
+        give(&mut machine, second, 1_000);
+        machine.advance(frame(1_000));
+        all.extend(machine.finished().iter().map(|end| end.outcome));
+        (all, is_playing(&machine))
+    };
+    for between in [false, true] {
+        let late_play = run(stop(At::NextBlock), play(on(10)), between);
+        assert_eq!(late_play, (vec![applied(1_000); 2], true), "{between}");
+        let late_stop = run(play(At::NextBlock), stop(on(10)), between);
+        assert_eq!(late_stop, (vec![applied(1_000); 2], false), "{between}");
+    }
+}

@@ -68,10 +68,10 @@ pub struct Queued<'a> {
 /// behind is late. Commands due on the same frame apply in the order given.
 ///
 /// A stop that takes effect cancels every pending play given before it, also when the transport
-/// was stopped already: after a play for the next bar and then a stop, the bar starts nothing. A
-/// play given after the stop stays. No other command cancels one.
+/// was stopped already: after a play for the next bar and then a stop, the bar starts nothing. It
+/// does not cancel a play given after it. No other command cancels one.
 ///
-/// [`finished`](Self::finished) tells how each command ended, and on which frame.
+/// [`finished`](Self::finished) tells how each command ended, and the frame of each that applied.
 ///
 /// # Examples
 ///
@@ -101,7 +101,7 @@ pub struct Machine {
     late: u64,
     /// The number of the next command.
     next_id: CommandId,
-    /// Those that ended in the last `advance`. With those pending they are at most `CAPACITY`.
+    /// Those that ended in the last `advance`, which had at most `CAPACITY` pending.
     finished: ArrayVec<FinishedCommand, CAPACITY>,
 }
 
@@ -308,8 +308,8 @@ impl Machine {
     /// Applies the commands due under the snapshot in force, and says whether it changed.
     fn apply_due(&mut self, now: Frame) -> bool {
         // All that is due is found before any is applied: one does not move another that was
-        // due with it.
-        let mut due: ArrayVec<(Frame, usize, bool), CAPACITY> = self
+        // due with it. They apply in the order given, a late one too, whatever time it names.
+        let due: ArrayVec<(Frame, usize, bool), CAPACITY> = self
             .pending
             .iter()
             .enumerate()
@@ -321,7 +321,6 @@ impl Machine {
         if due.is_empty() {
             return false;
         }
-        due.sort_unstable();
 
         let mut queue: ArrayVec<Option<Pending>, CAPACITY> =
             self.pending.drain(..).map(Some).collect();
