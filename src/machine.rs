@@ -636,6 +636,67 @@ impl Machine {
         changed.then_some(&self.transport)
     }
 
+    /// Returns the frame `command` would take effect on, if it were given now with `from`.
+    ///
+    /// What is waiting is taken into account: a beat is reached later after a queued seek, and
+    /// a play that waits lets a stopped transport reach one at all. Nothing is queued or
+    /// changed, and a full queue does not refuse it.
+    ///
+    /// Returns `Ok(None)` if nothing that is waiting ever brings it to take effect, such as a
+    /// beat while playback is stopped. A command that takes effect as soon as it can gives
+    /// `from`, however it is timed: [`At::NextBlock`], a frame or a beat that has passed, or a
+    /// bar or grid line on `from`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error [`command`](Self::command) refuses it with, except
+    /// [`CommandError::Full`].
+    ///
+    /// # Examples
+    ///
+    /// The next bar of a song in 4/4 at 120 BPM and 48 kHz:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Playback, StopMode, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO };
+    /// let machine = Machine::new(transport.with_playback(playing)?);
+    /// let stop = Command::Stop { at: At::NextBar, mode: StopMode::Stop };
+    ///
+    /// assert_eq!(machine.applies_at(&stop, Frame::ZERO)?, Some(Frame::ZERO));
+    /// assert_eq!(machine.applies_at(&stop, Frame::new(512))?, Some(Frame::new(96_000)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn applies_at(
+        &self,
+        command: &Command,
+        from: Frame,
+    ) -> Result<Option<Frame>, CommandError> {
+        self.check(command)?;
+        let mut ahead = self.look_ahead();
+        let mut new = Pending {
+            id: self.next_id,
+            command: command.clone(),
+            from: from.max(self.clock),
+        };
+        loop {
+            let due = ahead.due(&new).map(|due| due.frame.max(new.from));
+            // What waits and is due first changes what the new command waits for.
+            match ahead.deadline() {
+                Some(next) if due.is_none_or(|due| next < due) => {
+                    ahead.step(next);
+                    new.from = new.from.max(next);
+                }
+                _ => return Ok(due),
+            }
+        }
+    }
+
     /// Keeps what was playing for `length` frames behind the newest frame the machine has been
     /// advanced to.
     ///

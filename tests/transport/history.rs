@@ -117,6 +117,7 @@ fn a_length_given_later_does_not_bring_anything_back() {
 fn looking_ahead_records_nothing() {
     let mut machine = machine(10_000);
     let _ = machine.command(pause(1_000), Frame::ZERO).unwrap();
+    let _ = machine.applies_at(&play(500), Frame::ZERO).unwrap();
     let _ = machine.cancel_if(frame(2_000), |_, _| false);
     // Nothing was advanced, so the frames before the pause are the transport's own.
     assert_eq!(state(&machine, 999), Some(PlayState::Playing));
