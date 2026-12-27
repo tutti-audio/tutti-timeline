@@ -102,11 +102,11 @@ impl Jumps {
 /// # Queued moves
 ///
 /// A snapshot shows the count of each move still [to come](Transport::next_change). One
-/// [`Machine`](crate::Machine) never shows one count for two moves, that is for another command
-/// or another beat: a player ready for a move that was cancelled, or that another came before,
-/// does not look ready for the new one. So counts only grow, and may skip some. A move whose frame
-/// alone changes, as with the tempo, keeps its count. A new `Machine` made from an old transport
-/// starts from the count in force.
+/// [`Machine`](crate::Machine) never shows one count for two moves, that is for another command or
+/// another beat: a player ready for a move that was cancelled, or that another came before, does
+/// not look ready for the new one. So counts only grow, and may skip some. A move whose frame alone
+/// changes, as with the tempo, keeps its count, unless another move now comes before it. A new
+/// `Machine` made from an old transport starts from the count in force.
 ///
 /// # Examples
 ///
