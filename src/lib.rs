@@ -144,8 +144,8 @@
 //! given [two frame numbers](Machine#the-two-frames).
 //!
 //! The tempo and meter maps come from [`tutti_tempo`] and [`tutti_music`], and the units such as
-//! [`Frame`](tutti_units::Frame) from [`tutti_units`]. All three are re-exported. So is [`bytemuck`],
-//! whose `Pod` (plain old data) [`HostSnapshot`] implements.
+//! [`Frame`](tutti_units::Frame) from [`tutti_units`]. All three are re-exported. So is
+//! [`bytemuck`], whose `Pod` (plain old data) [`HostSnapshot`] implements.
 //!
 //! # Crate features
 //!
@@ -182,7 +182,7 @@ pub use command::{Command, CommandError, CommandId, CommandResult, FinishedComma
 pub use host::{HostPosition, HostSnapshot, HostTransport};
 pub use locate::{Locate, NoSuchClip, Roll};
 pub use loop_region::{InvalidLoop, LoopRegion, LoopTooShort};
-pub use machine::{Machine, Queued};
+pub use machine::{Cancelled, Machine, Queued, WaitingCommand};
 pub use runs::{Run, RunCursor, Runs};
 pub use time_map::{SecondsPerBeat, SecondsPerSecond, Segment, TimeAxis, TimeMap, TimeMapError};
 pub use transport::{

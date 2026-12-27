@@ -96,8 +96,17 @@ impl Jumps {
 /// A count of the times the position was moved on purpose, by a seek or a stop.
 ///
 /// A stop counts only if it moves the position. A loop wrap does not count. A player that
-/// prepares before playback starts reports the count it is ready for, and an older count means
+/// prepares before playback starts reports the count it is ready for, and another count means
 /// the position has moved since. See [`Locate`](crate::Locate).
+///
+/// # Queued moves
+///
+/// A snapshot shows the count of each move still [to come](Transport::next_change). One
+/// [`Machine`](crate::Machine) never shows one count for two moves, that is for another command
+/// or another beat: a player ready for a move that was cancelled, or that another came before,
+/// does not look ready for the new one. So counts only grow, and may skip some. A move whose frame
+/// alone changes, as with the tempo, keeps its count. A new `Machine` made from an old transport
+/// starts from the count in force.
 ///
 /// # Examples
 ///
@@ -813,6 +822,11 @@ impl Transport {
             }
             Some((from..start, now))
         })
+    }
+
+    /// Replaces the count of locates after a move, which the machine numbers.
+    pub(crate) fn number_locate(&mut self, locates: Locates) {
+        self.locates = locates;
     }
 
     /// Counts one more change, on `frame`.
