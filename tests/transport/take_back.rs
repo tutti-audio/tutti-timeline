@@ -2,7 +2,7 @@
 
 use crate::common::{beat, frame, length, playing, stopped, tempo};
 use tutti_music::MeterMap;
-use tutti_timeline::{At, Command, Machine, StopMode, Transport};
+use tutti_timeline::{At, Command, Machine, PlayState, StopMode, Transport};
 use tutti_units::Frame;
 
 const BEAT: u64 = 24_000;
@@ -160,7 +160,7 @@ fn each_command_takes_back_the_ones_that_would_undo_it() {
         [0, 1, 1, 0, 0, 0, 0],
         [1, 0, 0, 1, 0, 0, 0],
         [1, 0, 0, 1, 0, 0, 0],
-        [0, 0, 1, 1, 0, 0, 0],
+        [0, 0, 0, 1, 0, 0, 0],
         [0, 0, 0, 0, 1, 0, 0],
         [0, 0, 0, 0, 0, 1, 0],
         [0, 0, 0, 0, 0, 0, 1],
@@ -177,4 +177,21 @@ fn each_command_takes_back_the_ones_that_would_undo_it() {
             );
         }
     }
+}
+
+#[test]
+fn a_seek_lets_a_waiting_stop_stop_the_song() {
+    let mut machine = Machine::new(song());
+    give(&mut machine, play(At::NextBlock), 0);
+    give(
+        &mut machine,
+        stop(StopMode::Stop, At::Frame(frame(1_000))),
+        0,
+    );
+    let command = seek(8.0, At::NextBlock);
+    assert!(!takes_back(&machine, &command, 512));
+    give(&mut machine, command, 512);
+    machine.advance(frame(1_000));
+    let position = machine.position_at(frame(1_000)).unwrap();
+    assert_eq!(position.state, PlayState::Stopped);
 }

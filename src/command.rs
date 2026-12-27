@@ -185,14 +185,7 @@ impl Command {
             (self, later),
             (Self::Play { .. }, Self::Stop { .. })
                 | (Self::Stop { .. }, Self::Play { .. } | Self::Seek { .. })
-                | (
-                    Self::Seek { .. },
-                    Self::Seek { .. }
-                        | Self::Stop {
-                            mode: StopMode::Stop,
-                            ..
-                        }
-                )
+                | (Self::Seek { .. }, Self::Seek { .. })
                 | (Self::Loop { .. }, Self::Loop { .. })
                 | (Self::Tempo { .. }, Self::Tempo { .. })
                 | (Self::Meter { .. }, Self::Meter { .. })

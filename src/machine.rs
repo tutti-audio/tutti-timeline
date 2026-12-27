@@ -457,11 +457,12 @@ impl Machine {
     /// | --- | --- |
     /// | play | stop |
     /// | stop | play, seek |
-    /// | seek | seek, stop with [`StopMode::Stop`] |
+    /// | seek | seek |
     /// | loop, tempo, meter | one of its own kind |
     ///
-    /// A seek undoes a stop because it moves the song from where the stop left it. A stop with
-    /// [`StopMode::Stop`] undoes a seek because it moves the song to the start.
+    /// A seek undoes a stop because it moves the song from where the stop left it. No stop undoes a
+    /// seek, although one with [`StopMode::Stop`] moves the song to the start: without it the song
+    /// would play on.
     ///
     /// # Examples
     ///
