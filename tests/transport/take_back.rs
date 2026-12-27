@@ -220,3 +220,12 @@ fn what_the_command_waits_for_is_not_taken_back() {
     machine.advance(Frame::ZERO);
     assert_eq!(machine.finished().len(), 2);
 }
+
+#[test]
+fn what_is_due_on_the_newest_frame_is_not_taken_back_with_an_older_from() {
+    let mut machine = Machine::new(song());
+    machine.advance(frame(1_000));
+    give(&mut machine, seek(1.0, At::NextBlock), 1_000);
+    let taken = machine.cancel_undoing_if(&pause(At::NextBlock), frame(500), |_, _| true);
+    assert!(taken.commands.is_empty());
+}
