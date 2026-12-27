@@ -28,6 +28,47 @@ struct Due {
     passed: bool,
 }
 
+/// What was in force before what is in force now. It is no part of what a command is tried on.
+#[derive(Clone, Debug)]
+struct History {
+    length: Samples,
+    /// Oldest first.
+    past: VecDeque<Past>,
+    /// The first frame whose transport is still known.
+    known_from: Frame,
+}
+
+impl History {
+    fn new(known_from: Frame) -> Self {
+        Self {
+            length: Samples::ZERO,
+            past: VecDeque::new(),
+            known_from,
+        }
+    }
+
+    /// Returns the first frame the history reaches back to, at `now`.
+    fn oldest_frame(&self, now: Frame) -> Frame {
+        if self.length == Samples::ZERO {
+            return self.known_from;
+        }
+        let kept = now.get().saturating_sub(self.length.get() as u64);
+        self.known_from.max(Frame::new(kept))
+    }
+
+    /// Returns how many of the transports kept were replaced on `frame` or before it.
+    fn replaced_by(&self, frame: Frame) -> usize {
+        self.past.partition_point(|past| past.until <= frame)
+    }
+
+    fn forget_old(&mut self, now: Frame) {
+        let oldest = self.oldest_frame(now);
+        while self.past.front().is_some_and(|past| past.until <= oldest) {
+            self.past.pop_front();
+        }
+    }
+}
+
 /// A transport that is in force no more, and the frame the next one took its place.
 #[derive(Clone, Debug)]
 struct Past {
@@ -167,7 +208,7 @@ impl Refusal {
 pub struct Machine {
     transport: Transport,
     pending: ArrayVec<Pending, CAPACITY>,
-    /// The frame of the last change.
+    /// The frame of the last change, or of the last `advance` if that is later.
     clock: Frame,
     play_start: Beat,
     late: u64,
@@ -179,13 +220,7 @@ pub struct Machine {
     highest: u64,
     /// Those that ended in the last `advance`, which had at most `CAPACITY` pending.
     finished: ArrayVec<FinishedCommand, CAPACITY>,
-    history_length: Samples,
-    /// Oldest first.
-    history: VecDeque<Past>,
-    /// The first frame whose transport is still known.
-    known_from: Frame,
-    /// The newest frame the machine has been advanced to.
-    reached: Frame,
+    history: History,
 }
 
 impl Machine {
@@ -230,10 +265,7 @@ impl Machine {
             shown: ArrayVec::new(),
             highest,
             finished: ArrayVec::new(),
-            history_length: Samples::ZERO,
-            history: VecDeque::new(),
-            known_from: clock,
-            reached: clock,
+            history: History::new(clock),
         }
     }
 
@@ -336,8 +368,8 @@ impl Machine {
     /// Cancels the waiting commands that `predicate` returns `true` for, and gives them back.
     ///
     /// `from` is the first frame that no reader has rendered, as for
-    /// [`command`](Self::command), and one before the last change is read as the frame of that
-    /// change. A command that takes effect before `from` is past cancelling, and `predicate` is
+    /// [`command`](Self::command), and one before the newest frame advanced to counts as that
+    /// frame. A command that takes effect before `from` is past cancelling, and `predicate` is
     /// not asked about it. Nor is a play that a stop taking effect before `from` will cancel. The
     /// others are asked about in the order given.
     ///
@@ -382,10 +414,7 @@ impl Machine {
     ) -> Cancelled<'_> {
         let from = from.max(self.clock);
         // What takes effect before `from` is found on a copy.
-        let mut ahead = self.look_ahead();
-        while let Some(frame) = ahead.deadline().filter(|frame| *frame < from) {
-            ahead.step(frame);
-        }
+        let ahead = self.ahead_to(from);
         // All are asked before any is cancelled, so a panic leaves the machine whole.
         let chosen: ArrayVec<bool, CAPACITY> = self
             .pending
@@ -408,6 +437,73 @@ impl Machine {
             commands,
             transport: changed.then_some(&self.transport),
         }
+    }
+
+    /// Cancels the waiting commands that would undo `command`, which is about to be given, and
+    /// gives them back.
+    ///
+    /// Call it before [`command`](Self::command), with the same `from`, when commands come from
+    /// two places and one of them must not take back what the other asks for. `predicate` says
+    /// which waiting commands may be cancelled, such as those of the other place.
+    ///
+    /// Nothing is cancelled unless `command` would take effect on the first frame it can, `from`
+    /// or the newest frame advanced to: one timed for later was timed with what waits in view.
+    /// Nor is anything if `command` would be refused. A full queue does not stop it, as
+    /// cancelling makes room.
+    ///
+    /// # Which commands undo which?
+    ///
+    /// | `command` | is undone by a waiting |
+    /// | --- | --- |
+    /// | play | stop |
+    /// | stop | play, seek |
+    /// | seek | seek, stop with [`StopMode::Stop`] |
+    /// | loop, tempo, meter | one of its own kind |
+    ///
+    /// A seek undoes a stop because it moves the song from where the stop left it. A stop with
+    /// [`StopMode::Stop`] undoes a seek because it moves the song to the start.
+    ///
+    /// # Examples
+    ///
+    /// A stop waits for the next bar, and play is pressed before it:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, StopMode, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let mut machine = Machine::new(transport);
+    /// machine.command(Command::Play { at: At::NextBlock }, Frame::ZERO)?;
+    /// machine.advance(Frame::ZERO);
+    /// let stop = Command::Stop { at: At::NextBar, mode: StopMode::Stop };
+    /// machine.command(stop.clone(), Frame::new(1_000))?;
+    ///
+    /// let play = Command::Play { at: At::NextBlock };
+    /// let taken_back = machine.cancel_undoing_if(&play, Frame::new(2_000), |_, _| true);
+    /// assert_eq!(taken_back.commands[0].command, stop);
+    /// machine.command(play, Frame::new(2_000))?;
+    /// assert_eq!(machine.pending(), 1);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use = "the cancelled commands are lost, and readers keep the old snapshot"]
+    pub fn cancel_undoing_if(
+        &mut self,
+        command: &Command,
+        from: Frame,
+        mut predicate: impl FnMut(CommandId, &Command) -> bool,
+    ) -> Cancelled<'_> {
+        if !self.is_due_at_once(command, from) {
+            return Cancelled {
+                commands: Vec::new(),
+                transport: None,
+            };
+        }
+        self.cancel_if(from, |id, waiting| {
+            command.is_undone_by(waiting) && predicate(id, waiting)
+        })
     }
 
     /// Returns how many applied commands were late, since the machine was made.
@@ -486,8 +582,8 @@ impl Machine {
     ///
     /// Returns the command's number, and the new snapshot if queuing it changed the snapshot.
     /// `from` is the first frame that no reader has rendered: see
-    /// [the two frames](Self#the-two-frames). A `from` before the last change is read as the frame
-    /// of that change.
+    /// [the two frames](Self#the-two-frames). A `from` before the newest frame
+    /// advanced to counts as that frame: what was before it does not change.
     ///
     /// # Loops and tempo
     ///
@@ -631,71 +727,11 @@ impl Machine {
         if self.pending.len() != queued {
             changed |= self.restate();
         }
-        self.reached = self.reached.max(now);
-        self.forget_old();
+        // `now` is behind every reader from here on. What waits is all due after it, and what is
+        // given from here on counts from it at the earliest.
+        self.clock = self.clock.max(now);
+        self.history.forget_old(self.clock);
         changed.then_some(&self.transport)
-    }
-
-    /// Returns the frame `command` would take effect on, if it were given now with `from`.
-    ///
-    /// What is waiting is taken into account: a beat is reached later after a queued seek, and
-    /// a play that waits lets a stopped transport reach one at all. Nothing is queued or
-    /// changed, and a full queue does not refuse it.
-    ///
-    /// Returns `Ok(None)` if nothing that is waiting ever brings it to take effect, such as a
-    /// beat while playback is stopped. A command that takes effect as soon as it can gives
-    /// `from`, however it is timed: [`At::NextBlock`], a frame or a beat that has passed, or a
-    /// bar or grid line on `from`. A `from` before the newest change counts as that change's
-    /// frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error [`command`](Self::command) refuses it with, except
-    /// [`CommandError::Full`].
-    ///
-    /// # Examples
-    ///
-    /// The next bar of a song in 4/4 at 120 BPM and 48 kHz:
-    ///
-    /// ```
-    /// use tutti_timeline::{At, Command, Machine, Playback, StopMode, Transport};
-    /// use tutti_units::{Beat, Frame};
-    /// # use tutti_music::MeterMap;
-    /// # use tutti_tempo::TempoMap;
-    /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
-    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
-    /// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO };
-    /// let machine = Machine::new(transport.with_playback(playing)?);
-    /// let stop = Command::Stop { at: At::NextBar, mode: StopMode::Stop };
-    ///
-    /// assert_eq!(machine.applies_at(&stop, Frame::ZERO)?, Some(Frame::ZERO));
-    /// assert_eq!(machine.applies_at(&stop, Frame::new(512))?, Some(Frame::new(96_000)));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn applies_at(
-        &self,
-        command: &Command,
-        from: Frame,
-    ) -> Result<Option<Frame>, CommandError> {
-        self.check(command)?;
-        let mut ahead = self.look_ahead();
-        let mut new = Pending {
-            id: self.next_id,
-            command: command.clone(),
-            from: from.max(self.clock),
-        };
-        loop {
-            let due = ahead.due(&new).map(|due| due.frame.max(new.from));
-            // What waits and is due first changes what the new command waits for.
-            match ahead.deadline() {
-                Some(next) if due.is_none_or(|due| next < due) => {
-                    ahead.step(next);
-                    new.from = new.from.max(next);
-                }
-                _ => return Ok(due),
-            }
-        }
     }
 
     /// Keeps what was playing for `length` frames behind the newest frame the machine has been
@@ -703,26 +739,56 @@ impl Machine {
     ///
     /// A machine keeps none until this is called: it answers only for the frames since its last
     /// change. A shorter length forgets what is older at once, and a longer one does not bring
-    /// anything back. One transport is kept for each change in that time, so the memory follows
-    /// the number of changes and not the length.
+    /// anything back.
+    ///
+    /// # Examples
+    ///
+    /// Keep a second at 48 kHz, which is more than a sound card is behind:
+    ///
+    /// ```
+    /// use tutti_timeline::{Machine, Transport};
+    /// use tutti_units::{Frame, Samples};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// machine.set_history_length(Samples::new(48_000));
+    /// machine.advance(Frame::new(96_000));
+    ///
+    /// assert!(machine.transport_at(Frame::new(48_000)).is_some());
+    /// assert!(machine.transport_at(Frame::new(47_999)).is_none());
+    /// ```
+    ///
+    /// # What does a long history cost?
+    ///
+    /// Memory for each change made within the length, and nothing for the length itself: one
+    /// [`Transport`], a few hundred bytes, which shares its tempo and meter maps with those
+    /// made from it. A program that changes the tempo on every block of 512 frames makes some
+    /// 6 000 changes a minute, a few megabytes. Looking a frame up takes the logarithm of the
+    /// number of changes, and commands and [`advance`](Self::advance) do not look at the
+    /// history but to drop what is too old.
     pub fn set_history_length(&mut self, length: Samples) {
         // What is forgotten already stays so.
-        self.known_from = self.oldest_frame();
-        self.history_length = length;
+        let history = &mut self.history;
+        history.known_from = history.oldest_frame(self.clock);
+        history.length = length;
         if length == Samples::ZERO {
-            if let Some(past) = self.history.back() {
-                self.known_from = self.known_from.max(past.until);
+            if let Some(past) = history.past.back() {
+                history.known_from = history.known_from.max(past.until);
             }
-            self.history.clear();
+            history.past.clear();
         }
-        self.forget_old();
+        history.forget_old(self.clock);
     }
 
     /// Returns the length given to [`set_history_length`](Self::set_history_length), zero at
     /// first.
     #[must_use]
     pub fn history_length(&self) -> Samples {
-        self.history_length
+        self.history.length
     }
 
     /// Returns the transport that was, is or will be in force on `frame`.
@@ -762,10 +828,10 @@ impl Machine {
     /// ```
     #[must_use]
     pub fn transport_at(&self, frame: Frame) -> Option<&Transport> {
-        if frame < self.oldest_frame() {
+        if frame < self.history.oldest_frame(self.clock) {
             return None;
         }
-        let past = self.history.iter().find(|past| frame < past.until);
+        let past = self.history.past.get(self.history.replaced_by(frame));
         Some(past.map_or_else(|| self.transport.at(frame), |past| &past.transport))
     }
 
@@ -781,12 +847,47 @@ impl Machine {
     /// Returns `frames` cut where one transport takes the place of another, with the transport
     /// of each piece, as [`Transport::spans`] does, the history included.
     ///
-    /// Frames older than the history reaches are left out.
+    /// Frames older than the history reaches are left out: the first piece then starts after
+    /// `frames` does.
+    ///
+    /// # Examples
+    ///
+    /// What played around a stop that has been applied:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, PlayState, StopMode, Transport};
+    /// use tutti_units::{Frame, Samples};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let mut machine = Machine::new(transport);
+    /// machine.set_history_length(Samples::new(48_000));
+    /// machine.command(Command::Play { at: At::NextBlock }, Frame::ZERO)?;
+    /// let stop = Command::Stop { at: At::Frame(Frame::new(1_000)), mode: StopMode::Stop };
+    /// machine.command(stop, Frame::ZERO)?;
+    /// machine.advance(Frame::new(2_000));
+    ///
+    /// let pieces: Vec<_> = machine
+    ///     .spans(Frame::new(500)..Frame::new(1_500))
+    ///     .map(|(frames, transport)| {
+    ///         let state = transport.position_at(frames.start).state;
+    ///         (frames.start.get(), frames.end.get(), state)
+    ///     })
+    ///     .collect();
+    /// assert_eq!(
+    ///     pieces,
+    ///     [(500, 1_000, PlayState::Playing), (1_000, 1_500, PlayState::Stopped)],
+    /// );
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     pub fn spans(&self, frames: Range<Frame>) -> impl Iterator<Item = (Range<Frame>, &Transport)> {
         let end = frames.end;
-        let first = frames.start.max(self.oldest_frame());
+        let first = frames.start.max(self.history.oldest_frame(self.clock));
         let mut start = first;
-        let past = self.history.iter().filter_map(move |past| {
+        let past = self.history.past.range(self.history.replaced_by(first)..);
+        let past = past.map_while(move |past| {
             let from = start;
             let until = past.until.min(end);
             (from < until).then(|| {
@@ -794,14 +895,18 @@ impl Machine {
                 (from..until, &*past.transport)
             })
         });
-        let newest = self.history.back().map_or(Frame::ZERO, |past| past.until);
+        let newest = self
+            .history
+            .past
+            .back()
+            .map_or(Frame::ZERO, |past| past.until);
         past.chain(self.transport.spans(first.max(newest)..end))
     }
 
     /// Applies what is due on `frame`, the [`deadline`](Self::deadline), and says whether the
     /// snapshot changed.
     fn step(&mut self, frame: Frame) -> bool {
-        let before = (self.history_length > Samples::ZERO).then(|| self.transport.clone());
+        let before = (self.history.length > Samples::ZERO).then(|| self.transport.clone());
         let changed = self.apply_due(frame);
         if changed {
             self.record(before, frame);
@@ -813,54 +918,76 @@ impl Machine {
         changed
     }
 
-    /// Keeps `before`, which was in force until `until`. Without a history only the frame is
-    /// kept, so that no earlier one is answered for.
-    fn record(&mut self, before: Option<Transport>, until: Frame) {
-        let Some(mut transport) = before else {
-            self.known_from = until;
-            return;
-        };
-        // One replaced on the frame it came into force was never in force.
-        if self.history.back().is_some_and(|past| past.until >= until) {
-            return;
-        }
-        transport.set_next(None);
-        self.history.push_back(Past {
-            until,
-            transport: Arc::new(transport),
-        });
-    }
-
-    /// The first frame the history reaches back to.
-    fn oldest_frame(&self) -> Frame {
-        if self.history_length == Samples::ZERO {
-            return self.known_from;
-        }
-        let length = self.history_length.get() as u64;
-        let kept = self.reached.get().saturating_sub(length);
-        self.known_from.max(Frame::new(kept))
-    }
-
-    fn forget_old(&mut self) {
-        let oldest = self.oldest_frame();
-        while self
-            .history
-            .front()
-            .is_some_and(|past| past.until <= oldest)
-        {
-            self.history.pop_front();
-        }
-    }
-
     /// Returns a copy to try what is waiting on: nothing ends on it here, and it keeps no
     /// history.
     fn look_ahead(&self) -> Self {
-        let mut ahead = self.clone();
-        ahead.transport.set_next(None);
-        ahead.finished.clear();
-        ahead.history_length = Samples::ZERO;
-        ahead.history.clear();
+        let mut transport = self.transport.clone();
+        transport.set_next(None);
+        Self {
+            transport,
+            pending: self.pending.clone(),
+            clock: self.clock,
+            play_start: self.play_start,
+            late: self.late,
+            next_id: self.next_id,
+            shown: self.shown.clone(),
+            highest: self.highest,
+            finished: ArrayVec::new(),
+            history: History::new(self.history.known_from),
+        }
+    }
+
+    /// Returns a copy with all that takes effect before `from` applied.
+    fn ahead_to(&self, from: Frame) -> Self {
+        let mut ahead = self.look_ahead();
+        while let Some(frame) = ahead.deadline().filter(|frame| *frame < from) {
+            ahead.step(frame);
+        }
         ahead
+    }
+
+    /// Returns whether `command`, given with `from`, would be accepted and take effect on the
+    /// first frame it can.
+    fn is_due_at_once(&self, command: &Command, from: Frame) -> bool {
+        if self.refusal(command).is_some() {
+            return false;
+        }
+        let from = from.max(self.clock);
+        let new = Pending {
+            id: self.next_id,
+            command: command.clone(),
+            from,
+        };
+        let mut ahead = self.ahead_to(from);
+        // What is due on `from` itself can bring the new command to it too.
+        loop {
+            if ahead.due(&new).is_some_and(|due| due.frame <= from) {
+                return true;
+            }
+            match ahead.deadline() {
+                Some(frame) if frame <= from => ahead.step(frame),
+                _ => return false,
+            };
+        }
+    }
+
+    /// Keeps `before`, which was in force until `until`. Without a history only the frame is
+    /// kept, so that no earlier one is answered for.
+    fn record(&mut self, before: Option<Transport>, until: Frame) {
+        let history = &mut self.history;
+        let Some(mut transport) = before else {
+            history.known_from = until;
+            return;
+        };
+        // One replaced on the frame it came into force was never in force.
+        if history.past.back().is_some_and(|past| past.until >= until) {
+            return;
+        }
+        transport.set_next(None);
+        history.past.push_back(Past {
+            until,
+            transport: Arc::new(transport),
+        });
     }
 
     /// Puts the queued changes in the snapshot, and says whether that changed it.

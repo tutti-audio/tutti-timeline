@@ -178,36 +178,21 @@ impl Command {
         }
     }
 
-    /// Returns `true` if `later`, taking effect after this command, would undo it.
-    ///
-    /// A stop undoes a play, a play or a seek undoes a stop, and a seek, a loop, a tempo map or
-    /// a meter map undoes an earlier one of its kind. When and how each takes effect is not
-    /// compared.
-    ///
-    /// A program that takes commands from two places asks this before it queues one, so that
-    /// what the other place has waiting does not take it back right after. See
-    /// [`Machine::applies_at`](crate::Machine::applies_at).
-    ///
-    /// # Examples
-    ///
-    /// A stop that waits would undo a play given before it takes effect:
-    ///
-    /// ```
-    /// use tutti_timeline::{At, Command, StopMode};
-    ///
-    /// let play = Command::Play { at: At::NextBlock };
-    /// let stop = Command::Stop { at: At::NextBar, mode: StopMode::Stop };
-    ///
-    /// assert!(play.is_undone_by(&stop));
-    /// assert!(!play.is_undone_by(&play));
-    /// ```
-    #[must_use]
-    pub fn is_undone_by(&self, later: &Command) -> bool {
+    /// Whether `later`, taking effect after this command, would undo it. The table is in
+    /// [`Machine::cancel_undoing_if`](crate::Machine::cancel_undoing_if).
+    pub(crate) fn is_undone_by(&self, later: &Command) -> bool {
         matches!(
             (self, later),
             (Self::Play { .. }, Self::Stop { .. })
                 | (Self::Stop { .. }, Self::Play { .. } | Self::Seek { .. })
-                | (Self::Seek { .. }, Self::Seek { .. })
+                | (
+                    Self::Seek { .. },
+                    Self::Seek { .. }
+                        | Self::Stop {
+                            mode: StopMode::Stop,
+                            ..
+                        }
+                )
                 | (Self::Loop { .. }, Self::Loop { .. })
                 | (Self::Tempo { .. }, Self::Tempo { .. })
                 | (Self::Meter { .. }, Self::Meter { .. })

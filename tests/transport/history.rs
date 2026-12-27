@@ -1,6 +1,6 @@
 //! What a machine says was playing on frames that are over.
 
-use crate::common::{frame, playing, stopped, tempo};
+use crate::common::{beat, frame, playing, stopped, tempo};
 use tutti_timeline::{At, Command, Machine, PlayState, StopMode};
 use tutti_units::{Frame, Samples};
 
@@ -117,7 +117,8 @@ fn a_length_given_later_does_not_bring_anything_back() {
 fn looking_ahead_records_nothing() {
     let mut machine = machine(10_000);
     let _ = machine.command(pause(1_000), Frame::ZERO).unwrap();
-    let _ = machine.applies_at(&play(500), Frame::ZERO).unwrap();
+    let early = pause(500);
+    let _ = machine.cancel_undoing_if(&early, Frame::ZERO, |_, _| false);
     let _ = machine.cancel_if(frame(2_000), |_, _| false);
     // Nothing was advanced, so the frames before the pause are the transport's own.
     assert_eq!(state(&machine, 999), Some(PlayState::Playing));
@@ -172,4 +173,34 @@ fn a_shorter_length_forgets_for_good() {
     assert_eq!(state(&machine, 1_999), None);
     assert_eq!(state(&machine, 500), None);
     assert_eq!(state(&machine, 2_500), Some(PlayState::Playing));
+}
+
+#[test]
+fn what_is_behind_an_advance_does_not_change() {
+    let mut machine = machine(20_000);
+    machine.advance(frame(10_000));
+    let id = machine.command(pause(500), Frame::ZERO).unwrap().id;
+    machine.advance(frame(10_000));
+    assert_eq!(machine.finished()[0].id, id);
+    assert_eq!(state(&machine, 700), Some(PlayState::Playing));
+    assert_eq!(state(&machine, 9_999), Some(PlayState::Playing));
+    assert_eq!(state(&machine, 10_000), Some(PlayState::Stopped));
+}
+
+/// A command that waited from before an advance, and is brought forward by a cancel.
+#[test]
+fn a_cancel_does_not_bring_a_change_behind_an_advance() {
+    let mut machine = machine(20_000);
+    let slower = Command::Tempo {
+        map: tempo(1.0),
+        at: At::Frame(frame(20_000)),
+    };
+    let id = machine.command(slower, Frame::ZERO).unwrap().id;
+    let at = At::Beat(beat(0.5));
+    let stop = Command::Seek { to: beat(0.0), at };
+    let _ = machine.command(stop, Frame::ZERO).unwrap();
+    machine.advance(frame(10_000));
+    let _ = machine.cancel_if(frame(10_000), |waiting, _| waiting == id);
+    let next = machine.transport().next_change().map(|(on, _)| on);
+    assert!(next.is_none_or(|on| on >= frame(10_000)), "{next:?}");
 }

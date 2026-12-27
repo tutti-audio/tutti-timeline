@@ -13,21 +13,17 @@ use tutti_tempo::TempoMap;
 use tutti_timeline::{At, Command, CommandError, CommandId, Machine, StopMode, Transport};
 use tutti_units::{Bpm, Frame, SampleRate, Samples};
 
-/// Queues the keyboard's `command`, after taking back what would undo it.
+/// Queues the keyboard's `command`, after taking back what of the foot switch would undo it.
 fn give(
     machine: &mut Machine,
     foot_switch: &mut BTreeSet<CommandId>,
     command: Command,
     from: Frame,
 ) -> Result<(), CommandError> {
-    if machine.applies_at(&command, from)? == Some(from) {
-        let cancelled = machine.cancel_if(from, |id, waiting| {
-            foot_switch.contains(&id) && command.is_undone_by(waiting)
-        });
-        for waiting in cancelled.commands {
-            println!("taken back: {:?}", waiting.command);
-            foot_switch.remove(&waiting.id);
-        }
+    let taken_back = machine.cancel_undoing_if(&command, from, |id, _| foot_switch.contains(&id));
+    for waiting in taken_back.commands {
+        println!("taken back: {:?}", waiting.command);
+        foot_switch.remove(&waiting.id);
     }
     let _ = machine.command(command, from)?;
     Ok(())
