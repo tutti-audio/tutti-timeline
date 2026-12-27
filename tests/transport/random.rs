@@ -3,6 +3,7 @@
 //! The sample rate is 1 kHz, so at 120 BPM a beat is 500 frames and a walk is short.
 
 use crate::common::{beat, bpm, length, meter, region};
+use core::ops::Range;
 use tutti_tempo::{TempoMap, TempoPoint};
 use tutti_timeline::{
     At, BeatRangeTracker, Command, CommandResult, LoopRegion, Machine, Pass, PassEnd, Playback,
@@ -123,6 +124,7 @@ impl Random {
 #[test]
 fn what_is_taken_back_agrees_with_what_advancing_does() {
     let mut at_once = 0;
+    let mut taken_in_all = 0;
     for seed in 0..SONGS * 4 {
         let mut random = Random::new(seed);
         let mut machine = random.machine();
@@ -147,6 +149,37 @@ fn what_is_taken_back_agrees_with_what_advancing_does() {
                 finished.id == id && matches!(finished.result, CommandResult::Applied { .. })
             })
         });
+
+        // With all that waits free to be taken back.
+        let mut taking = machine.clone();
+        let taken = taking
+            .cancel_undoing_if(&command, from, |_, _| true)
+            .commands;
+        let advanced = from.max(Frame::new(now));
+        let mut left_alone = machine.clone();
+        left_alone.advance(advanced);
+        for waiting in &taken {
+            let due_anyway = left_alone.finished().iter().any(|finished| {
+                finished.id == waiting.id
+                    && matches!(finished.result, CommandResult::Applied { .. })
+            });
+            assert!(
+                !due_anyway,
+                "seed {seed}: {command:?} from {from:?} took {waiting:?}, due anyway"
+            );
+        }
+        if applies {
+            let id = taking.command(command.clone(), from).unwrap().id;
+            taking.advance(advanced);
+            assert!(
+                taking.finished().iter().any(|finished| finished.id == id
+                    && matches!(finished.result, CommandResult::Applied { .. })),
+                "seed {seed}: {command:?} from {from:?} lost after taking {taken:?}"
+            );
+            taken_in_all += taken.len();
+        } else {
+            assert!(taken.is_empty(), "seed {seed}: {command:?} took {taken:?}");
+        }
 
         // Something far off that would undo it, to see whether it is taken back.
         let later = At::Frame(Frame::new(1 << 40));
@@ -180,22 +213,55 @@ fn what_is_taken_back_agrees_with_what_advancing_does() {
         at_once += u64::from(applies);
     }
     assert!(at_once > SONGS && at_once < 3 * SONGS, "{at_once}");
+    assert!(taken_in_all > 100, "{taken_in_all}");
 }
 
-/// The passes, found by asking of every frame what the one before it left.
-fn walk(machine: &Machine, start: Option<Beat>, end: Option<Beat>) -> Vec<Pass> {
+/// The passes, found by asking of every frame followed what the one before it left.
+fn walk(
+    machine: &Machine,
+    followed: &[Range<u64>],
+    start: Option<Beat>,
+    end: Option<Beat>,
+) -> Vec<Pass> {
     let mut passes = Vec::new();
     // The frame the pass began on.
     let mut inside = None;
     let mut has_begun = false;
     let mut reached_on = None;
     let mut before: Option<&Transport> = None;
-    for frame in (0..FRAMES).map(Frame::new) {
+    let mut locates = None;
+    let mut expected = 0;
+    for frame in followed.iter().flat_map(Clone::clone).map(Frame::new) {
         let now = machine.transport_at(frame).unwrap();
         let next = Frame::new(frame.get() + 1);
         let is_playing = matches!(now.playback(), Playback::Playing { .. });
         let is_jump = now.jumps_between(frame, next).total() > 0;
-        let is_moved = before.is_some_and(|before| before.locates() != now.locates());
+        if frame.get() != expected {
+            // What the frame before the gap left can be seen on the one after it.
+            if let Some(began) = inside {
+                let gap = Frame::new(expected);
+                let left = before.unwrap();
+                let is_reached = end.is_some_and(|end| {
+                    left.next_frame_at(end, gap) == Some(gap) || wraps_at_end(left, gap, end)
+                });
+                let why = if is_reached || is_at_once(machine, began, gap, end) {
+                    PassEnd::Reached
+                } else {
+                    PassEnd::Missed
+                };
+                passes.push(Pass::Ended {
+                    frame: gap,
+                    end: why,
+                });
+                inside = None;
+                if why == PassEnd::Reached {
+                    reached_on = Some(gap);
+                }
+            }
+            before = None;
+        }
+        expected = next.get();
+        let is_moved = locates.is_some_and(|locates| locates != now.locates());
         let reaches = |of: &Transport, beat| of.next_frame_at(beat, frame) == Some(frame);
         // The transport of the frame before says what playback got to; this one's counts too
         // if the song did not jump here.
@@ -204,17 +270,13 @@ fn walk(machine: &Machine, start: Option<Beat>, end: Option<Beat>) -> Vec<Pass> 
         if let Some(began) = inside
             && frame > began
         {
-            let beat_at_start = machine.position_at(began).unwrap().beat;
-            let at_once = frame.get() == began.get() + 1
-                && end.is_some_and(|end| {
-                    beat_at_start >= end
-                        || machine
-                            .transport_at(began)
-                            .unwrap()
-                            .next_frame_at(end, began)
-                            == Some(began)
-                });
-            let why = if at_once || end.is_some_and(|end| got_to(end) || is_at(end)) {
+            let at_once = is_at_once(machine, began, frame, end);
+            let completes = |end| {
+                got_to(end)
+                    || is_at(end)
+                    || before.is_some_and(|before| wraps_at_end(before, frame, end))
+            };
+            let why = if at_once || end.is_some_and(completes) {
                 Some(PassEnd::Reached)
             } else if !is_playing {
                 Some(PassEnd::Stopped)
@@ -258,13 +320,34 @@ fn walk(machine: &Machine, start: Option<Beat>, end: Option<Beat>) -> Vec<Pass> 
             }
         }
         before = Some(now);
+        locates = Some(now.locates());
     }
     passes
 }
 
+/// Whether a pass that began on `began` ends on `frame` for having had its end at once.
+fn is_at_once(machine: &Machine, began: Frame, frame: Frame, end: Option<Beat>) -> bool {
+    frame.get() == began.get() + 1
+        && end.is_some_and(|end| {
+            machine.position_at(began).unwrap().beat >= end
+                || machine
+                    .transport_at(began)
+                    .unwrap()
+                    .next_frame_at(end, began)
+                    == Some(began)
+        })
+}
+
+/// Whether `left`, going on to `frame`, wraps there in a loop that ends on `end`.
+fn wraps_at_end(left: &Transport, frame: Frame, end: Beat) -> bool {
+    let next = Frame::new(frame.get() + 1);
+    left.loop_region().map(LoopRegion::end) == Some(end)
+        && left.jumps_between(frame, next).total() > 0
+}
+
 #[test]
 fn a_tracker_agrees_with_a_walk_over_every_frame() {
-    let mut ends = [0_u64; 4];
+    let mut ends = [0_u64; 5];
     for seed in 0..SONGS {
         let mut random = Random::new(seed);
         let mut machine = random.machine();
@@ -291,9 +374,18 @@ fn a_tracker_agrees_with_a_walk_over_every_frame() {
         let mut tracker = BeatRangeTracker::new(bounds).unwrap();
 
         let mut passes = Vec::new();
+        let mut followed = Vec::new();
         let mut from = 0;
         while from < FRAMES {
+            // Now and then frames are left out.
+            if random.below(20) == 0 {
+                from += random.below(700);
+                if from >= FRAMES {
+                    break;
+                }
+            }
             let to = FRAMES.min(from + 1 + random.below(BLOCK));
+            followed.push(from..to);
             for (span, transport) in machine.spans(Frame::new(from)..Frame::new(to)) {
                 passes.extend(tracker.follow(transport, span));
             }
@@ -310,7 +402,7 @@ fn a_tracker_agrees_with_a_walk_over_every_frame() {
         }
         assert_eq!(
             passes,
-            walk(&machine, start, end),
+            walk(&machine, &followed, start, end),
             "seed {seed}: from {start:?} to {end:?}"
         );
     }
