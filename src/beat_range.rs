@@ -64,6 +64,10 @@ pub struct BeatRangeTracker {
     /// The frame the last pass reached the end on: only a jump there begins another.
     reached_on: Option<Frame>,
     locates: Option<Locates>,
+    /// The loop of the newest transport followed, which wraps before a change on a frame.
+    loop_region: Option<LoopRegion>,
+    /// The frame after the newest one followed.
+    next_frame: Option<Frame>,
 }
 
 /// The start or the end of one time through a range of beats, from
@@ -95,6 +99,9 @@ pub enum PassEnd {
     Moved,
     /// Playback stopped.
     Stopped,
+    /// The next frames given to the tracker did not follow on: what played in between is not
+    /// known.
+    Missed,
 }
 
 impl BeatRangeTracker {
@@ -102,6 +109,19 @@ impl BeatRangeTracker {
     ///
     /// A beat is a moment, so it makes no difference whether a bound includes it. Returns `None`
     /// if a bound is not finite, or the end is not after the start.
+    ///
+    /// # Examples
+    ///
+    /// From the second bar of 4/4 to the third, and everything from beat 8 on:
+    ///
+    /// ```
+    /// use tutti_timeline::BeatRangeTracker;
+    /// use tutti_units::Beat;
+    ///
+    /// assert!(BeatRangeTracker::new(Beat::new(4.0)..Beat::new(8.0)).is_some());
+    /// assert!(BeatRangeTracker::new(Beat::new(8.0)..).is_some());
+    /// assert!(BeatRangeTracker::new(Beat::new(8.0)..Beat::new(8.0)).is_none());
+    /// ```
     #[must_use]
     pub fn new(beats: impl RangeBounds<Beat>) -> Option<Self> {
         let to_beat = |bound: Bound<&Beat>| match bound {
@@ -114,7 +134,11 @@ impl BeatRangeTracker {
             .flatten()
             .all(|beat| beat.get().is_finite());
         let is_empty = start.zip(end).is_some_and(|(start, end)| start >= end);
-        (is_finite && !is_empty).then_some(Self {
+        (is_finite && !is_empty).then_some(Self::outside(start, end))
+    }
+
+    fn outside(start: Option<Beat>, end: Option<Beat>) -> Self {
+        Self {
             start,
             end,
             ends_from: None,
@@ -122,7 +146,14 @@ impl BeatRangeTracker {
             begins_on: None,
             reached_on: None,
             locates: None,
-        })
+            loop_region: None,
+            next_frame: None,
+        }
+    }
+
+    /// Makes the tracker as it was when it was created, with its range.
+    pub fn reset(&mut self) {
+        *self = Self::outside(self.start, self.end);
     }
 
     /// Returns the beat the range starts on, or `None` if it has no start.
@@ -144,16 +175,66 @@ impl BeatRangeTracker {
     /// [`Machine::spans`](crate::Machine::spans) at any time later that its history reaches.
     /// Changes queued in `transport` are followed on their frames.
     ///
+    /// If `frames` do not start where the last ones ended, a pass the tracker is in ends there
+    /// with [`PassEnd::Missed`]. So it does when [`Machine::spans`](crate::Machine::spans) has
+    /// left out what its history forgot.
+    ///
     /// The span is followed as far as the iterator is read, and all of it once the iterator is
     /// dropped. A pass that ends on the frame after `frames` can be given with them.
+    ///
+    /// # Examples
+    ///
+    /// A recorder keeps the frames of each block that are in the range, at 120 BPM and
+    /// 48 kHz:
+    ///
+    /// ```
+    /// use tutti_timeline::{BeatRangeTracker, Pass, Playback, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO };
+    /// let transport = transport.with_playback(playing)?;
+    /// let mut tracker = BeatRangeTracker::new(Beat::new(1.0)..Beat::new(2.0)).unwrap();
+    ///
+    /// let (mut first, mut end) = (None, None);
+    /// for block in 0..200 {
+    ///     let frames = Frame::new(block * 512)..Frame::new((block + 1) * 512);
+    ///     for pass in tracker.follow(&transport, frames) {
+    ///         match pass {
+    ///             Pass::Began { frame } => first = Some(frame),
+    ///             Pass::Ended { frame, .. } => end = Some(frame),
+    ///         }
+    ///     }
+    /// }
+    /// assert_eq!((first, end), (Some(Frame::new(24_000)), Some(Frame::new(48_000))));
+    /// # Ok::<(), tutti_timeline::NotFinite>(())
+    /// ```
     pub fn follow<'a>(&'a mut self, transport: &'a Transport, frames: Range<Frame>) -> Passes<'a> {
+        let mut missed = None;
+        if !frames.is_empty() {
+            let expected = self.next_frame.replace(frames.end);
+            if let Some(expected) = expected.filter(|expected| *expected != frames.start) {
+                self.begins_on = None;
+                self.reached_on = None;
+                self.locates = None;
+                self.loop_region = None;
+                missed = self.is_inside().then_some(expected);
+            }
+        }
         Passes {
+            missed,
+            is_reached: false,
+            from: frames.start,
             tracker: self,
             next: transport,
             piece: None,
             cursor: frames.start,
             end: frames.end,
             moved: None,
+            loop_before: None,
         }
     }
 
@@ -240,14 +321,24 @@ pub struct Passes<'a> {
     piece: Option<(&'a Transport, Frame)>,
     cursor: Frame,
     end: Frame,
+    /// The first frame of this piece.
+    from: Frame,
     /// The frame of this piece on which the song was moved.
     moved: Option<Frame>,
+    /// The loop in force before this piece.
+    loop_before: Option<LoopRegion>,
+    /// The first frame that was not followed, while inside a pass.
+    missed: Option<Frame>,
+    /// The end was reached by the frame the pass just begun is on, so it takes that frame and no
+    /// more.
+    is_reached: bool,
 }
 
 impl Passes<'_> {
     /// Ends the pass the tracker is in on `frame`.
     fn finish(&mut self, frame: Frame, end: PassEnd) -> Pass {
         self.tracker.ends_from = None;
+        self.is_reached = false;
         self.cursor = frame;
         Pass::Ended { frame, end }
     }
@@ -257,6 +348,14 @@ impl Iterator for Passes<'_> {
     type Item = Pass;
 
     fn next(&mut self) -> Option<Pass> {
+        if let Some(frame) = self.missed.take() {
+            // `cursor` stays on the first frame given.
+            self.tracker.ends_from = None;
+            return Some(Pass::Ended {
+                frame,
+                end: PassEnd::Missed,
+            });
+        }
         loop {
             let Some((transport, until)) = self.piece else {
                 if self.cursor >= self.end {
@@ -273,6 +372,9 @@ impl Iterator for Passes<'_> {
                 let locates = transport.locates();
                 let last = self.tracker.locates.replace(locates);
                 self.moved = last.filter(|last| *last != locates).map(|_| self.cursor);
+                self.from = self.cursor;
+                let region = transport.loop_region();
+                self.loop_before = core::mem::replace(&mut self.tracker.loop_region, region);
                 if matches!(transport.playback(), Playback::Stopped { .. }) {
                     self.tracker.begins_on = None;
                     if self.tracker.is_inside() {
@@ -286,23 +388,33 @@ impl Iterator for Passes<'_> {
                 let ends_from = ends_from.max(self.cursor);
                 let jumped = transport.jumps_between(ends_from, until);
                 let jump = jumped.frames().first().copied();
-                let reached = self.tracker.end.and_then(|beat| {
-                    let frame = transport.next_frame_at(beat, ends_from);
-                    frame.filter(|frame| *frame <= until)
-                });
+                // A change on this frame: the song got here under the transport before, which
+                // has said what was reached.
+                let changed = jump.filter(|jump| *jump == self.from);
+                let reached = if self.is_reached {
+                    Some(ends_from)
+                } else {
+                    let end = self.tracker.end.and_then(|beat| {
+                        let frame = transport.next_frame_at(beat, ends_from);
+                        frame.filter(|frame| *frame <= until)
+                    });
+                    end.filter(|frame| Some(*frame) != changed)
+                };
                 match (reached, jump) {
                     (Some(reached), jump) if jump.is_none_or(|jump| reached <= jump) => {
                         self.tracker.reached_on = Some(reached);
                         return Some(self.finish(reached, PassEnd::Reached));
                     }
                     (_, Some(jump)) => {
-                        // The loop's end is never played: the wrap stands for it.
-                        let range_end = self.tracker.end;
-                        let is_loop_end = |region: LoopRegion| Some(region.end()) == range_end;
+                        // The end of a loop is never played: the wrap stands for it. What
+                        // wraps is what was in force up to the frame.
+                        let region = match changed {
+                            Some(_) => self.loop_before.or_else(|| transport.loop_region()),
+                            None => transport.loop_region(),
+                        };
                         let end = if self.moved == Some(jump) {
                             PassEnd::Moved
-                        } else if transport.loop_region().is_some_and(is_loop_end) {
-                            self.tracker.reached_on = Some(jump);
+                        } else if region.map(LoopRegion::end) == self.tracker.end {
                             PassEnd::Reached
                         } else {
                             PassEnd::Looped
@@ -318,6 +430,11 @@ impl Iterator for Passes<'_> {
                 match found {
                     Some(frame) if frame < until => {
                         tracker.ends_from = Some(frame + Samples::new(1));
+                        // A pass takes one frame at least, though its end is on the first.
+                        self.is_reached = tracker.end.is_some_and(|end| {
+                            transport.position_at(frame).beat >= end
+                                || transport.next_frame_at(end, frame) == Some(frame)
+                        });
                         tracker.has_begun = true;
                         tracker.reached_on = None;
                         self.cursor = frame;
