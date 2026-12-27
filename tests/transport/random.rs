@@ -120,6 +120,73 @@ impl Random {
     }
 }
 
+/// What readers may have computed stays as it was, nothing held is in the snapshot or starts
+/// before it is let go, and a hold that is dropped changes nothing.
+#[test]
+fn holding_and_letting_go_changes_no_frame_that_was_computed() {
+    let mut moved = 0;
+    for seed in 0..SONGS / 2 {
+        let mut random = Random::new(seed);
+        let mut machine = random.machine();
+        let mut now = 0;
+        for _ in 0..random.below(8) {
+            now += random.below(300);
+            if random.below(2) == 0 {
+                machine.advance(Frame::new(now));
+            }
+            // What is refused is left out.
+            let _ = machine.command(random.command(now), Frame::new(now));
+        }
+        let reached = now + random.below(600);
+        let from = reached + random.below(900);
+        let before = machine.clone();
+        // Past everything that was given a frame.
+        let end = from + 1_500;
+        let states = |transport: &Transport, frames: Range<u64>| -> Vec<_> {
+            let on = |frame| {
+                let frame = Frame::new(frame);
+                let transport = transport.at(frame);
+                (transport.position_at(frame), transport.loop_region())
+            };
+            frames.map(on).collect()
+        };
+        let computed = states(before.transport(), now..reached);
+
+        drop(machine.hold(Frame::new(reached)));
+        assert_eq!(
+            states(machine.transport(), now..end),
+            states(before.transport(), now..end),
+            "seed {seed}: dropped"
+        );
+
+        let held = machine.hold(Frame::new(reached));
+        assert_eq!(
+            states(held.transport(), now..reached),
+            computed,
+            "seed {seed}: held"
+        );
+        let held_states = states(held.transport(), now..end);
+        held.release(Frame::new(from));
+        assert_eq!(
+            states(machine.transport(), now..reached),
+            computed,
+            "seed {seed}: let go"
+        );
+        // Until `from`, what was let go does not show.
+        let until = (from - now) as usize;
+        assert_eq!(
+            states(machine.transport(), now..from),
+            held_states[..until],
+            "seed {seed}: before the frame it was let go at"
+        );
+        moved += u64::from(
+            states(machine.transport(), now..end) != states(before.transport(), now..end),
+        );
+        assert_eq!(machine.pending(), before.pending());
+    }
+    assert!(moved > 50, "{moved}");
+}
+
 /// A command takes back what undoes it just when advancing would apply it on `from`.
 #[test]
 fn what_is_taken_back_agrees_with_what_advancing_does() {
