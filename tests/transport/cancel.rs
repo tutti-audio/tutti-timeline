@@ -2,7 +2,9 @@
 //! a beat is 24 000 frames.
 
 use crate::common::*;
-use tutti_timeline::{At, Cancelled, Command, CommandError, CommandId, Machine, StopMode};
+use tutti_timeline::{
+    At, Cancelled, Command, CommandError, CommandId, CommandResult, Machine, StopMode,
+};
 
 fn on(at: u64) -> At {
     At::Frame(frame(at))
@@ -83,6 +85,46 @@ fn a_command_due_before_from_stays() {
     assert_eq!(cancelled.commands.len(), 1);
 }
 
+/// A play that a stop will cancel before `from` is past cancelling as the stop is, though the play's
+/// own time is later.
+#[test]
+fn a_play_that_a_stop_before_from_cancels_stays() {
+    let mut machine = Machine::new(stopped(tempo(120.0)));
+    let play = give(&mut machine, Command::Play { at: on(5_000) });
+    let stop = Command::Stop {
+        at: on(1_000),
+        mode: StopMode::Pause,
+    };
+    give(&mut machine, stop);
+    let cancelled = machine.cancel_if(frame(2_000), |_, _| true);
+    assert!(cancelled.commands.is_empty());
+    machine.advance(frame(2_000));
+    assert!(
+        machine
+            .finished()
+            .iter()
+            .any(|end| end.id == play && end.result == CommandResult::Cancelled)
+    );
+}
+
+/// What ended in the last `advance` is still there after a cancel, and takes none of the room
+/// the cancel needs to look ahead.
+#[test]
+fn a_cancel_keeps_what_has_finished() {
+    let mut machine = rolling();
+    for n in 0..Machine::CAPACITY as u64 {
+        give(&mut machine, seek(1.0, on(100 + n)));
+    }
+    machine.advance(frame(1_000));
+    let ended = machine.finished().to_vec();
+    assert_eq!(ended.len(), Machine::CAPACITY);
+    give(&mut machine, seek(2.0, on(2_000)));
+    give(&mut machine, seek(3.0, on(9_000)));
+    let cancelled = machine.cancel_if(frame(5_000), |_, _| true);
+    assert_eq!(cancelled.commands.len(), 1);
+    assert_eq!(machine.finished(), ended);
+}
+
 /// With a slower tempo cancelled, the frame of a beat after it moves.
 #[test]
 fn a_beat_command_moves_when_a_tempo_change_before_it_is_cancelled() {
@@ -141,7 +183,9 @@ impl Numbers {
     }
 
     fn command(&mut self, now: u64) -> Command {
-        let at = match self.below(5) {
+        let at = match self.below(6) {
+            // Some frames have passed.
+            5 => on(now.saturating_sub(self.below(10_000))),
             0 => on(now + self.below(60_000)),
             1 => At::Beat(beat(self.below(24) as f64 * 0.5)),
             2 => At::NextGrid(length(1.0)),
@@ -196,13 +240,31 @@ enum Step {
     Advance(u64),
 }
 
-/// A machine that got `steps`, but not the commands at `left_out`.
-fn replay(start: &Machine, steps: &[Step], left_out: &[usize]) -> Machine {
+/// How the commands given by `given` ended in `machine`'s last `advance`, each named by the step
+/// it was given in.
+fn ends(machine: &Machine, given: &[(CommandId, usize)]) -> Vec<(usize, CommandResult)> {
+    let step = |id| given.iter().find(|(given, _)| *given == id).unwrap().1;
+    machine
+        .finished()
+        .iter()
+        .map(|end| (step(end.id), end.result))
+        .collect()
+}
+
+/// A machine that got `steps`, but not the commands at `left_out`, and the steps its commands
+/// were given in.
+fn replay(
+    start: &Machine,
+    steps: &[Step],
+    left_out: &[usize],
+) -> (Machine, Vec<(CommandId, usize)>) {
     let mut machine = start.clone();
+    let mut given = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         match step {
             Step::Give(command, from) if !left_out.contains(&index) => {
-                machine.command(command.clone(), frame(*from)).unwrap();
+                let queued = machine.command(command.clone(), frame(*from)).unwrap();
+                given.push((queued.id, index));
             }
             Step::Give(..) => {}
             Step::Advance(now) => {
@@ -210,14 +272,15 @@ fn replay(start: &Machine, steps: &[Step], left_out: &[usize]) -> Machine {
             }
         }
     }
-    machine
+    (machine, given)
 }
 
-/// After any cancels, the machine is as one that never got the cancelled commands.
+/// After any cancels, the machine is as one that never got the cancelled commands, and every
+/// frame before `from` reads as it did.
 #[test]
 fn a_cancelled_command_leaves_no_trace() {
     let mut numbers = Numbers(0x2545_f491_4f6c_dd1d);
-    let mut gone = 0;
+    let (mut gone, mut ended) = (0, 0);
     for case in 0..300 {
         let start = if case % 2 == 0 {
             rolling()
@@ -239,6 +302,7 @@ fn a_cancelled_command_leaves_no_trace() {
                 1 => {
                     from += numbers.below(5_000);
                     let pick = numbers.below(3);
+                    let before = machine.transport().clone();
                     let cancelled = machine.cancel_if(frame(from), |id, _| {
                         let place = given.iter().position(|(given, _)| *given == id);
                         place.is_some_and(|place| (place as u64 + pick).is_multiple_of(2))
@@ -247,6 +311,18 @@ fn a_cancelled_command_leaves_no_trace() {
                         let found = given.iter().find(|(id, _)| *id == command.id);
                         left_out.push(found.unwrap().1);
                         gone += 1;
+                    }
+                    for read in (now..from).step_by(499).chain(from.checked_sub(1)) {
+                        if read < now {
+                            continue;
+                        }
+                        let read = frame(read);
+                        let after = machine.transport().at(read);
+                        assert_eq!(
+                            after.position_at(read),
+                            before.at(read).position_at(read),
+                            "case {case}"
+                        );
                     }
                 }
                 _ => {
@@ -257,7 +333,7 @@ fn a_cancelled_command_leaves_no_trace() {
                     }
                 }
             }
-            let other = replay(&start, &steps, &left_out);
+            let (other, others) = replay(&start, &steps, &left_out);
             assert_eq!(machine.transport(), other.transport(), "case {case}");
             assert_eq!(machine.deadline(), other.deadline(), "case {case}");
             assert_eq!(machine.pending(), other.pending(), "case {case}");
@@ -266,7 +342,10 @@ fn a_cancelled_command_leaves_no_trace() {
                 other.late_commands(),
                 "case {case}"
             );
+            let finished = ends(&machine, &given);
+            ended += finished.len();
+            assert_eq!(finished, ends(&other, &others), "case {case}");
         }
     }
-    assert!(gone > 1_000, "{gone}");
+    assert!(gone > 1_000 && ended > 1_000, "{gone} {ended}");
 }

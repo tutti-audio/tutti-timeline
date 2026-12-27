@@ -264,7 +264,7 @@ impl Machine {
     /// Returns whether [`command`](Self::command) would accept `command` now, if the queue has
     /// room for it.
     ///
-    /// A full queue is not reported. Ask [`pending`](Self::pending) for that, which is at most
+    /// A full queue is not reported. It is full when [`pending`](Self::pending) equals
     /// [`CAPACITY`](Self::CAPACITY).
     ///
     /// # Errors
@@ -301,11 +301,15 @@ impl Machine {
     /// Cancels the waiting commands that `predicate` returns `true` for, and gives them back.
     ///
     /// `from` is the first frame that no reader has rendered, as for
-    /// [`command`](Self::command). A command that takes effect before it is past cancelling, and
-    /// `predicate` is not asked about it. The others are asked about in the order given. A
-    /// cancelled command is never in [`finished`](Self::finished) and never counts as
-    /// [late](Self::late_commands). The commands that stay take effect as if the cancelled ones
-    /// had never been given, so none moves to before `from`.
+    /// [`command`](Self::command), and one before the last change is read as the frame of that
+    /// change. A command that takes effect before `from` is past cancelling, and `predicate` is
+    /// not asked about it. Nor is a play that a stop taking effect before `from` will cancel. The
+    /// others are asked about in the order given.
+    ///
+    /// A cancelled command is never in [`finished`](Self::finished), so it never gets a
+    /// [`CommandResult::Cancelled`], and never counts as [late](Self::late_commands). Its
+    /// [`CommandId`] is not used again. The commands that stay take effect as if the cancelled
+    /// ones had never been given, so none moves to before `from`.
     ///
     /// If `predicate` panics, nothing is cancelled.
     ///
