@@ -28,6 +28,7 @@ pub enum Playback {
 
 /// Playing or stopped, as a [`Position`] reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PlayState {
     /// The position does not move.
     Stopped,
@@ -68,6 +69,8 @@ pub enum PlayState {
 /// # Ok::<(), tutti_timeline::CommandError>(())
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
 pub struct Jumps(u64);
 
 impl Jumps {
@@ -164,8 +167,15 @@ pub(crate) struct Change {
 }
 
 /// Where the song is on one frame, as [`Transport::position_at`] reads it.
+///
+/// Only a transport makes one. With the `serde` feature it can be written and read back, to
+/// show the position in another process.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Position {
+    /// The frame this is the position of.
+    pub frame: Frame,
     /// The position in beats. Once playback has gone round a loop, it is inside the loop.
     pub beat: Beat,
     /// The tempo there, in beats per minute.
@@ -901,6 +911,7 @@ impl Transport {
             there
         };
         Position {
+            frame,
             beat,
             tempo: view.tempo_at(on),
             bar,
