@@ -403,7 +403,7 @@ fn a_loop_that_would_be_too_short_is_refused_at_the_call() {
 
 /// Holds what takes effect on `reached` or later and lets it go at `from`.
 fn move_waiting(machine: &mut Machine, reached: u64, from: u64) {
-    machine.hold(frame(reached)).release(frame(from));
+    let _ = machine.hold(frame(reached)).release(frame(from));
 }
 
 fn state_on(transport: &Transport, at: u64) -> PlayState {
@@ -508,4 +508,31 @@ fn nothing_is_let_go_before_the_frame_it_was_held_from() {
     move_waiting(&mut machine, 600, 100);
     assert_eq!(state_on(machine.transport(), 599), PlayState::Stopped);
     assert_eq!(state_on(machine.transport(), 600), PlayState::Playing);
+}
+
+#[test]
+fn release_gives_the_snapshot_only_when_it_changed() {
+    let mut machine = machine();
+    assert!(machine.hold(frame(0)).release(frame(600)).is_none());
+    give(&mut machine, play(At::NextBlock), 0);
+    let held = machine.hold(frame(0));
+    let released = held.release(frame(600)).cloned();
+    assert_eq!(released.as_ref(), Some(machine.transport()));
+}
+
+/// A leaked guard cannot be dropped, so its commands come back with the next advance, not on a
+/// frame that readers were told they were stopped on.
+#[test]
+fn commands_of_a_forgotten_hold_come_back_at_the_next_advance() {
+    let mut machine = machine();
+    give(&mut machine, play(At::NextBlock), 0);
+    std::mem::forget(machine.hold(frame(0)));
+    machine.advance(frame(480_000));
+    drop(machine.hold(frame(480_000)));
+    assert_eq!(state_on(machine.transport(), 480_000), PlayState::Playing);
+    let applied = tutti_timeline::CommandResult::Applied {
+        frame: frame(480_000),
+    };
+    assert_eq!(machine.finished()[0].result, applied);
+    assert_eq!(beat_on(machine.transport(), 480_000), beat(0.0));
 }

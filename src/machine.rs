@@ -107,44 +107,62 @@ pub struct Cancelled<'a> {
 
 /// The commands a [`Machine`] holds back, from [`Machine::hold`].
 ///
-/// [`release`](Self::release) lets them go. Dropping this puts each back as it was, also with a
-/// frame that readers have rendered by then: a change that failed calls for `release` if frames
-/// were rendered during it.
+/// [`release`](Self::release) lets them go at the frame you give.
+///
+/// Dropping this puts each back as it was. Your readers then still have the snapshot without
+/// them, so give them [`Machine::transport`] again. If the change you held them for failed after
+/// frames were rendered, do not drop it: a command put back may be on one of those frames.
+/// Release at the first frame no reader has computed by then, plus the latency still in force.
+///
+/// If this is leaked, as by [`mem::forget`](core::mem::forget), the commands stay held until the
+/// next [`Machine::advance`], which lets them go at its frame.
 ///
 /// See [`Machine::hold`] for an example.
 #[derive(Debug)]
 #[must_use = "dropping it puts the commands back at once"]
 pub struct HeldCommands<'a> {
-    machine: &'a mut Machine,
+    /// Taken by [`release`](Self::release) only, which consumes this.
+    machine: Option<&'a mut Machine>,
 }
 
-impl HeldCommands<'_> {
+impl<'a> HeldCommands<'a> {
     /// Returns the machine's snapshot, with the held commands not in it.
     ///
     /// See [`Machine::hold`] for an example.
     #[must_use]
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "`release` alone takes the machine, and consumes `self`"
+    )]
     pub fn transport(&self) -> &Transport {
-        &self.machine.transport
+        let machine = self.machine.as_deref();
+        &machine.expect("only `release` takes the machine").transport
     }
 
     /// Lets the held commands go, none to take effect before frame `from`. Nor does one take
     /// effect before the frame [`hold`](Machine::hold) was given, however early `from` is.
     ///
     /// Each then does what it would have done had it been given with that frame. Commands that
-    /// come to the same frame apply in the order you gave them. Read
-    /// [`Machine::transport`] again and give it to your readers.
+    /// come to the same frame apply in the order you gave them.
+    ///
+    /// Returns the new snapshot to hand to your readers, or `None` if it is the one
+    /// [`transport`](Self::transport) gave.
     ///
     /// See [`Machine::hold`] for an example.
-    pub fn release(self, from: Frame) {
-        // The drop that follows finds nothing held. A held command takes effect on the frame
-        // it was held from or later as it is, so an earlier `from` moves it nowhere.
-        self.machine.release_held(Some(from));
+    pub fn release(mut self, from: Frame) -> Option<&'a Transport> {
+        let machine = self.machine.take()?;
+        // A held command takes effect on the frame it was held from or later as it is, so an
+        // earlier `from` moves it nowhere.
+        let changed = machine.release_held(Some(from));
+        changed.then_some(&machine.transport)
     }
 }
 
 impl Drop for HeldCommands<'_> {
     fn drop(&mut self) {
-        self.machine.release_held(None);
+        if let Some(machine) = self.machine.take() {
+            machine.release_held(None);
+        }
     }
 }
 
@@ -544,10 +562,14 @@ impl Machine {
     /// Holds back every waiting command that takes effect on `reached` or later, until the
     /// returned value lets it go.
     ///
-    /// `reached` is the first frame that no reader may have computed. What takes effect before it
-    /// stays, whether [`advance`](Self::advance) has passed it or not: a reader may have played
-    /// it. A held command is on no snapshot, so no reader starts it. A command with no frame yet,
-    /// such as a beat while stopped, is held too.
+    /// `reached` is the first frame that no reader has computed or is computing. What takes
+    /// effect before it stays, whether [`advance`](Self::advance) has passed it or not: a reader
+    /// may have played it. A held command is on no snapshot, so no reader starts it. A command
+    /// with no frame yet, such as a beat while stopped, is held too.
+    ///
+    /// A `reached` before the last advance counts as the frame of that advance. `advance` applies
+    /// what is due on the frame it is given, so what is due on `reached` itself is held only if
+    /// you have advanced to an earlier frame.
     ///
     /// Use it when the first frame a command can take effect on is about to move on by an amount
     /// you do not yet know, as when the latency of an audio graph grows. Give readers
@@ -576,7 +598,7 @@ impl Machine {
     ///
     /// let held = machine.hold(Frame::ZERO);
     /// assert_eq!(state(held.transport(), 1_000), PlayState::Stopped);
-    /// held.release(Frame::new(600));
+    /// assert!(held.release(Frame::new(600)).is_some()); // hand it to your readers
     ///
     /// assert_eq!(state(machine.transport(), 599), PlayState::Stopped);
     /// assert_eq!(state(machine.transport(), 600), PlayState::Playing);
@@ -594,11 +616,14 @@ impl Machine {
         if is_any {
             self.restate();
         }
-        HeldCommands { machine: self }
+        HeldCommands {
+            machine: Some(self),
+        }
     }
 
-    /// Lets the held commands go, none to take effect before `from`, if one is given.
-    fn release_held(&mut self, from: Option<Frame>) {
+    /// Lets the held commands go, none to take effect before `from`, if one is given. Returns
+    /// whether the snapshot changed.
+    fn release_held(&mut self, from: Option<Frame>) -> bool {
         let mut is_any = false;
         for pending in &mut self.pending {
             if pending.is_held {
@@ -607,9 +632,7 @@ impl Machine {
                 is_any = true;
             }
         }
-        if is_any {
-            self.restate();
-        }
+        is_any && self.restate()
     }
 
     /// Returns how many applied commands were late, since the machine was made.
@@ -828,8 +851,10 @@ impl Machine {
     /// ```
     pub fn advance(&mut self, now: Frame) -> Option<&Transport> {
         self.finished.clear();
+        // Nothing else runs while a `HeldCommands` has the machine, so a command that is still
+        // held was held by one that was forgotten. It cannot take effect before `now` any more.
+        let mut changed = self.release_held(Some(now));
         let queued = self.pending.len();
-        let mut changed = false;
         // Each step applies a command, so there are at most CAPACITY.
         while let Some(frame) = self.deadline().filter(|frame| *frame <= now) {
             changed |= self.step(frame);
