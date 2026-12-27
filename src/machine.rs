@@ -645,7 +645,8 @@ impl Machine {
     /// Returns `Ok(None)` if nothing that is waiting ever brings it to take effect, such as a
     /// beat while playback is stopped. A command that takes effect as soon as it can gives
     /// `from`, however it is timed: [`At::NextBlock`], a frame or a beat that has passed, or a
-    /// bar or grid line on `from`.
+    /// bar or grid line on `from`. A `from` before the newest change counts as that change's
+    /// frame.
     ///
     /// # Errors
     ///

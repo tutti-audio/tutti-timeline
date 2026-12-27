@@ -115,26 +115,30 @@ fn each_lap_of_a_loop_is_a_pass() {
 }
 
 #[test]
-fn a_range_that_is_the_loop_gives_a_pass_a_lap() {
-    let passes = follow(
+fn a_range_that_is_the_loop_reaches_its_end_on_each_lap() {
+    assert_passes(
         beat(0.0)..beat(2.0),
         &looping(0.0, 0.0, 2.0),
         5 * BEAT,
-        BEAT,
+        &[
+            began(0),
+            ended(2 * BEAT, PassEnd::Reached),
+            began(2 * BEAT),
+            ended(4 * BEAT, PassEnd::Reached),
+            began(4 * BEAT),
+        ],
     );
-    let begins: Vec<_> = passes
-        .iter()
-        .filter(|pass| matches!(pass, Pass::Began { .. }))
-        .collect();
-    assert_eq!(begins, [&began(0), &began(2 * BEAT), &began(4 * BEAT)]);
-    let ends: Vec<_> = passes
-        .iter()
-        .filter_map(|pass| match pass {
-            Pass::Ended { frame, .. } => Some(frame.get()),
-            Pass::Began { .. } => None,
-        })
-        .collect();
-    assert_eq!(ends, [2 * BEAT, 4 * BEAT]);
+}
+
+#[test]
+fn an_end_in_the_last_frame_of_a_loop_is_reached() {
+    let passes = follow(
+        beat(0.0)..beat(1.999_999),
+        &looping(0.0, 0.0, 2.0),
+        3 * BEAT,
+        511,
+    );
+    assert_eq!(passes[1], ended(2 * BEAT, PassEnd::Reached));
 }
 
 #[test]
@@ -344,4 +348,53 @@ fn a_seek_back_to_the_start_begins_another_pass() {
             ended(4 * BEAT, PassEnd::Reached),
         ]
     );
+}
+
+#[test]
+fn a_seek_on_the_frame_of_the_end_beat_comes_after_it() {
+    let passes = with(&[seek(0.0, 3 * BEAT)], beat(1.0)..beat(3.0), 3 * BEAT + 1);
+    assert_eq!(passes, [began(BEAT), ended(3 * BEAT, PassEnd::Reached)]);
+}
+
+/// A beat is mostly between two frames.
+const UNEVEN: [f64; 5] = [123.456, 140.0, 171.3, 999.0, 61.7];
+
+#[test]
+fn a_change_on_the_frame_of_a_beat_between_two_frames_does_not_hide_it() {
+    for value in UNEVEN {
+        let song = playing(stopped(tempo(value)), 0, 0.0);
+        let on = song.next_frame_at(beat(1.0), Frame::ZERO).unwrap().get();
+        let mut machine = Machine::new(song);
+        let slower = Command::Tempo {
+            map: tempo(60.0),
+            at: At::Frame(frame(on)),
+        };
+        let _ = machine.command(slower, Frame::ZERO).unwrap();
+        let passes = follow(beat(1.0).., machine.transport(), on + BEAT, 511);
+        assert_eq!(passes, [began(on)], "at {value} BPM");
+        let passes = follow(..beat(1.0), machine.transport(), on + BEAT, 511);
+        assert_eq!(
+            passes,
+            [began(0), ended(on, PassEnd::Reached)],
+            "at {value} BPM"
+        );
+    }
+}
+
+#[test]
+fn the_frame_that_reaches_the_end_begins_no_pass() {
+    for value in UNEVEN {
+        let song = playing(stopped(tempo(value)), 0, 0.0);
+        for end in 1..40 {
+            let end = beat(f64::from(end) * 0.3);
+            let on = song.next_frame_at(end, Frame::ZERO).unwrap().get();
+            let passes = follow(..end, &song, on + BEAT, 511);
+            assert_eq!(
+                passes,
+                [began(0), ended(on, PassEnd::Reached)],
+                "to beat {} at {value} BPM",
+                end.get()
+            );
+        }
+    }
 }

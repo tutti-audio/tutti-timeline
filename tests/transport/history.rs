@@ -159,3 +159,17 @@ fn spans_leave_out_what_is_not_known() {
         .collect();
     assert_eq!(spans, [(500, 1_000), (1_000, 1_200)]);
 }
+
+#[test]
+fn a_shorter_length_forgets_for_good() {
+    let mut machine = machine(10_000);
+    give(&mut machine, pause(1_000));
+    give(&mut machine, play(2_000));
+    machine.advance(frame(3_000));
+    machine.set_history_length(Samples::new(500));
+    machine.set_history_length(Samples::new(10_000));
+    assert_eq!(state(&machine, 2_499), None);
+    assert_eq!(state(&machine, 1_999), None);
+    assert_eq!(state(&machine, 500), None);
+    assert_eq!(state(&machine, 2_500), Some(PlayState::Playing));
+}

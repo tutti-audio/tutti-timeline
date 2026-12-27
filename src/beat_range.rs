@@ -1,5 +1,6 @@
 //! Following the song through a range of beats.
 
+use crate::loop_region::LoopRegion;
 use crate::transport::{Locates, Playback, Transport};
 use core::iter::FusedIterator;
 use core::ops::{Bound, Range, RangeBounds};
@@ -35,7 +36,7 @@ use tutti_units::{Beat, Frame, Samples};
 ///     passes,
 ///     [
 ///         Pass::Began { frame: Frame::ZERO },
-///         Pass::Ended { frame: Frame::new(48_000), end: PassEnd::Looped },
+///         Pass::Ended { frame: Frame::new(48_000), end: PassEnd::Reached },
 ///         Pass::Began { frame: Frame::new(48_000) },
 ///     ],
 /// );
@@ -49,8 +50,8 @@ use tutti_units::{Beat, Frame, Samples};
 /// inside the range begins another, even past the start. A range with no start begins as soon as
 /// playback runs before its end, and one with no end goes on until a jump or a stop.
 ///
-/// A pass ends on the first of: the end of the range, a jump, or a stop. It takes at least one
-/// frame.
+/// A pass ends on the first of: the end of the range, a jump, or a stop. A range that ends where
+/// a loop does reaches its end on each wrap. A pass takes at least one frame.
 #[derive(Clone, Debug)]
 pub struct BeatRangeTracker {
     start: Option<Beat>,
@@ -295,8 +296,14 @@ impl Iterator for Passes<'_> {
                         return Some(self.finish(reached, PassEnd::Reached));
                     }
                     (_, Some(jump)) => {
+                        // The loop's end is never played: the wrap stands for it.
+                        let range_end = self.tracker.end;
+                        let is_loop_end = |region: LoopRegion| Some(region.end()) == range_end;
                         let end = if self.moved == Some(jump) {
                             PassEnd::Moved
+                        } else if transport.loop_region().is_some_and(is_loop_end) {
+                            self.tracker.reached_on = Some(jump);
+                            PassEnd::Reached
                         } else {
                             PassEnd::Looped
                         };
