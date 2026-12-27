@@ -19,7 +19,7 @@ mod machine;
 mod meter;
 mod no_alloc;
 mod queued;
-
+mod ranges;
 mod reading;
 mod runs;
 #[cfg(feature = "serde")]

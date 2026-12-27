@@ -1,0 +1,290 @@
+//! The passes a tracker finds through a range of beats. 24 000 frames are a beat.
+
+use crate::common::{beat, frame, playing, region, stopped, tempo};
+use assert_no_alloc::assert_no_alloc;
+use core::ops::RangeBounds;
+use tutti_timeline::{At, BeatRangeTracker, Command, Machine, Pass, PassEnd, StopMode, Transport};
+use tutti_units::{Beat, Frame};
+
+const BEAT: u64 = 24_000;
+
+fn song(since: u64, from: f64) -> Transport {
+    playing(stopped(tempo(120.0)), since, from)
+}
+
+fn looping(from: f64, start: f64, end: f64) -> Transport {
+    song(0, from).with_loop(Some(region(start, end))).unwrap()
+}
+
+fn began(on: u64) -> Pass {
+    Pass::Began { frame: frame(on) }
+}
+
+fn ended(on: u64, end: PassEnd) -> Pass {
+    Pass::Ended {
+        frame: frame(on),
+        end,
+    }
+}
+
+/// Follows `transport` up to `end`, in blocks of `block` frames.
+fn follow(beats: impl RangeBounds<Beat>, transport: &Transport, end: u64, block: u64) -> Vec<Pass> {
+    let mut tracker = BeatRangeTracker::new(beats).unwrap();
+    let mut passes = Vec::new();
+    let mut from = 0;
+    while from < end {
+        let to = end.min(from + block);
+        passes.extend(tracker.follow(transport, frame(from)..frame(to)));
+        from = to;
+    }
+    passes
+}
+
+/// The same passes, in one span and in blocks of every size that cuts a beat unevenly.
+#[track_caller]
+fn assert_passes(
+    beats: impl RangeBounds<Beat> + Clone,
+    transport: &Transport,
+    end: u64,
+    expected: &[Pass],
+) {
+    for block in [end, BEAT, 4_800, 512, 511] {
+        let passes = follow(beats.clone(), transport, end, block);
+        assert_eq!(passes, expected, "in blocks of {block}");
+    }
+}
+
+#[test]
+fn a_range_that_is_none_is_refused() {
+    for (start, end) in [
+        (2.0, 2.0),
+        (3.0, 2.0),
+        (f64::NAN, 2.0),
+        (0.0, f64::INFINITY),
+    ] {
+        assert!(BeatRangeTracker::new(beat(start)..beat(end)).is_none());
+    }
+    assert!(BeatRangeTracker::new(..).is_some());
+}
+
+#[test]
+fn a_pass_goes_from_the_start_beat_to_the_end_beat() {
+    assert_passes(
+        beat(1.0)..beat(3.0),
+        &song(0, 0.0),
+        5 * BEAT,
+        &[began(BEAT), ended(3 * BEAT, PassEnd::Reached)],
+    );
+}
+
+#[test]
+fn a_song_already_past_the_start_begins_no_pass() {
+    assert_passes(beat(1.0)..beat(3.0), &song(0, 2.0), 5 * BEAT, &[]);
+}
+
+#[test]
+fn without_a_start_it_begins_at_once_and_without_an_end_it_goes_on() {
+    assert_passes(
+        ..beat(3.0),
+        &song(0, 1.0),
+        5 * BEAT,
+        &[began(0), ended(2 * BEAT, PassEnd::Reached)],
+    );
+    assert_passes(beat(1.0).., &song(0, 0.0), 5 * BEAT, &[began(BEAT)]);
+    assert_passes(..beat(3.0), &song(0, 3.0), 5 * BEAT, &[]);
+}
+
+#[test]
+fn each_lap_of_a_loop_is_a_pass() {
+    let laps = [
+        began(0),
+        ended(2 * BEAT, PassEnd::Looped),
+        began(2 * BEAT),
+        ended(4 * BEAT, PassEnd::Looped),
+        began(4 * BEAT),
+    ];
+    // The range is longer than the loop, so only the loop ends a pass.
+    assert_passes(
+        beat(0.0)..beat(8.0),
+        &looping(0.0, 0.0, 2.0),
+        5 * BEAT,
+        &laps,
+    );
+    assert_passes(.., &looping(0.0, 0.0, 2.0), 5 * BEAT, &laps);
+}
+
+#[test]
+fn a_range_that_is_the_loop_gives_a_pass_a_lap() {
+    let passes = follow(
+        beat(0.0)..beat(2.0),
+        &looping(0.0, 0.0, 2.0),
+        5 * BEAT,
+        BEAT,
+    );
+    let begins: Vec<_> = passes
+        .iter()
+        .filter(|pass| matches!(pass, Pass::Began { .. }))
+        .collect();
+    assert_eq!(begins, [&began(0), &began(2 * BEAT), &began(4 * BEAT)]);
+    let ends: Vec<_> = passes
+        .iter()
+        .filter_map(|pass| match pass {
+            Pass::Ended { frame, .. } => Some(frame.get()),
+            Pass::Began { .. } => None,
+        })
+        .collect();
+    assert_eq!(ends, [2 * BEAT, 4 * BEAT]);
+}
+
+#[test]
+fn a_later_lap_that_lands_past_the_start_is_a_pass_too() {
+    assert_passes(
+        beat(0.0)..beat(3.0),
+        &looping(0.0, 1.0, 2.0),
+        4 * BEAT,
+        &[
+            began(0),
+            ended(2 * BEAT, PassEnd::Looped),
+            began(2 * BEAT),
+            ended(3 * BEAT, PassEnd::Looped),
+            began(3 * BEAT),
+        ],
+    );
+}
+
+#[test]
+fn the_first_pass_needs_the_start_even_in_a_loop() {
+    // The loop never goes back as far as the start.
+    assert_passes(beat(1.0)..beat(8.0), &looping(3.0, 2.0, 4.0), 5 * BEAT, &[]);
+}
+
+#[test]
+fn a_loop_past_the_end_gives_one_pass_a_lap() {
+    assert_passes(
+        beat(1.0)..beat(2.0),
+        &looping(0.0, 0.0, 4.0),
+        6 * BEAT,
+        &[
+            began(BEAT),
+            ended(2 * BEAT, PassEnd::Reached),
+            began(5 * BEAT),
+            ended(6 * BEAT, PassEnd::Reached),
+        ],
+    );
+}
+
+#[test]
+fn a_range_shorter_than_a_frame_still_takes_one() {
+    let passes = follow(
+        beat(1.0)..beat(1.000_000_1),
+        &song(0, 0.0),
+        2 * BEAT,
+        2 * BEAT,
+    );
+    assert_eq!(passes, [began(BEAT), ended(BEAT + 1, PassEnd::Reached)]);
+}
+
+/// Advances a machine playing from beat 0 through `commands`, then follows it.
+fn with(commands: &[Command], beats: impl RangeBounds<Beat> + Clone, end: u64) -> Vec<Pass> {
+    let mut machine = Machine::new(song(0, 0.0));
+    for command in commands {
+        let _ = machine.command(command.clone(), Frame::ZERO).unwrap();
+    }
+    let queued = follow(beats.clone(), machine.transport(), end, 511);
+    // What is queued is followed as what has been applied and kept.
+    machine.set_history_length(tutti_units::Samples::new(end as usize));
+    machine.advance(frame(end));
+    let mut tracker = BeatRangeTracker::new(beats).unwrap();
+    let mut past = Vec::new();
+    for (span, transport) in machine.spans(Frame::ZERO..frame(end)) {
+        past.extend(tracker.follow(transport, span));
+    }
+    assert_eq!(past, queued);
+    queued
+}
+
+fn stop(on: u64) -> Command {
+    let at = At::Frame(frame(on));
+    Command::Stop {
+        at,
+        mode: StopMode::Pause,
+    }
+}
+
+fn seek(to: f64, on: u64) -> Command {
+    Command::Seek {
+        to: beat(to),
+        at: At::Frame(frame(on)),
+    }
+}
+
+#[test]
+fn a_stop_ends_a_pass() {
+    let passes = with(&[stop(2 * BEAT)], beat(1.0)..beat(3.0), 5 * BEAT);
+    assert_eq!(passes, [began(BEAT), ended(2 * BEAT, PassEnd::Stopped)]);
+}
+
+#[test]
+fn a_stop_on_the_end_beat_reaches_it() {
+    let passes = with(&[stop(3 * BEAT)], beat(1.0)..beat(3.0), 5 * BEAT);
+    assert_eq!(passes, [began(BEAT), ended(3 * BEAT, PassEnd::Reached)]);
+}
+
+#[test]
+fn a_seek_ends_a_pass_and_one_to_the_start_begins_one() {
+    let passes = with(&[seek(1.0, 2 * BEAT)], beat(1.0)..beat(4.0), 4 * BEAT);
+    assert_eq!(
+        passes,
+        [
+            began(BEAT),
+            ended(2 * BEAT, PassEnd::Moved),
+            began(2 * BEAT),
+        ]
+    );
+    // One into the middle of the range begins none.
+    let passes = with(&[seek(2.0, 2 * BEAT)], beat(1.0)..beat(4.0), 4 * BEAT);
+    assert_eq!(passes, [began(BEAT), ended(2 * BEAT, PassEnd::Moved)]);
+}
+
+#[test]
+fn a_seek_on_the_frame_of_the_start_beat_leads_past_it() {
+    let passes = with(&[seek(2.0, BEAT)], beat(1.0)..beat(4.0), 4 * BEAT);
+    assert_eq!(passes, []);
+}
+
+#[test]
+fn a_change_of_tempo_on_the_first_or_last_beat_does_not_hide_it() {
+    let change = |on| Command::Tempo {
+        map: tempo(60.0),
+        at: At::Frame(frame(on)),
+    };
+    let passes = with(&[change(BEAT)], beat(1.0)..beat(3.0), 8 * BEAT);
+    assert_eq!(passes, [began(BEAT), ended(5 * BEAT, PassEnd::Reached)]);
+    let passes = with(&[change(3 * BEAT)], beat(1.0)..beat(3.0), 8 * BEAT);
+    assert_eq!(passes, [began(BEAT), ended(3 * BEAT, PassEnd::Reached)]);
+}
+
+#[test]
+fn what_is_not_read_is_followed_all_the_same() {
+    let transport = song(0, 0.0);
+    let mut tracker = BeatRangeTracker::new(beat(1.0)..beat(3.0)).unwrap();
+    drop(tracker.follow(&transport, Frame::ZERO..frame(2 * BEAT)));
+    assert!(tracker.is_inside());
+    let passes: Vec<_> = tracker
+        .follow(&transport, frame(2 * BEAT)..frame(4 * BEAT))
+        .collect();
+    assert_eq!(passes, [ended(3 * BEAT, PassEnd::Reached)]);
+    assert!(!tracker.is_inside());
+}
+
+#[test]
+fn following_does_not_allocate() {
+    let transport = looping(0.0, 0.0, 2.0);
+    let mut tracker = BeatRangeTracker::new(beat(0.0)..beat(1.0)).unwrap();
+    let passes = assert_no_alloc(|| {
+        tracker
+            .follow(&transport, Frame::ZERO..frame(6 * BEAT))
+            .count()
+    });
+    assert_eq!(passes, 6);
+}

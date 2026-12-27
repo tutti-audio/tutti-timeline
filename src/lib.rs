@@ -115,6 +115,19 @@
 //! # Ok::<(), tutti_timeline::CommandError>(())
 //! ```
 //!
+//! # A range of beats
+//!
+//! To record or export from one beat to another, or to keep each lap of a loop as a take, give
+//! a [`BeatRangeTracker`] each span of frames that was played. It says where the song came into
+//! the range and where it left, through loops, seeks, stops and changes of tempo.
+//!
+//! # What is heard now
+//!
+//! A sound card plays a block some time after it is rendered, so what is heard can be from
+//! before the last change. A machine given a
+//! [history length](Machine::set_history_length) answers for such frames with
+//! [`Machine::position_at`].
+//!
 //! # Which type do you need?
 //!
 //! **To control playback**, give [`Command`]s to a [`Machine`]. Each command says when with an
@@ -137,6 +150,8 @@
 //!
 //! **To get players ready before starting**, after a seek, use a [`Locate`].
 //!
+//! **To follow a range of beats**, use a [`BeatRangeTracker`].
+//!
 //! # Threads and time
 //!
 //! A [`Machine`] allocates when it makes a snapshot, so keep it off the audio thread. Reading a
@@ -150,7 +165,8 @@
 //! # Crate features
 //!
 //! - `serde` (off by default): `Serialize` and `Deserialize` for [`At`], [`LoopRegion`],
-//!   [`TimeMap`] and its speeds, and [`StopMode`]. Reading checks each value.
+//!   [`TimeMap`] and its speeds, [`StopMode`], and [`Position`] with its parts. Reading checks
+//!   each value that has a rule.
 //!
 //! The crate is `no_std` with `alloc` and has no `unsafe` code.
 #![forbid(unsafe_code)]
@@ -161,6 +177,7 @@
 extern crate alloc;
 
 mod at;
+mod beat_range;
 mod command;
 mod grid;
 mod host;
@@ -178,6 +195,7 @@ pub use tutti_tempo;
 pub use tutti_units;
 
 pub use at::At;
+pub use beat_range::{BeatRangeTracker, Pass, PassEnd, Passes};
 pub use command::{Command, CommandError, CommandId, CommandResult, FinishedCommand, StopMode};
 pub use host::{HostPosition, HostSnapshot, HostTransport};
 pub use locate::{Locate, NoSuchClip, Roll};
