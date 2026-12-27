@@ -10,6 +10,7 @@ mod bar;
 mod cancel;
 mod finished;
 mod grid;
+mod history;
 mod host;
 mod locate;
 mod loops;
