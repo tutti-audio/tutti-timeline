@@ -401,8 +401,17 @@ fn a_loop_that_would_be_too_short_is_refused_at_the_call() {
     too_short(&mut machine, set);
 }
 
+/// Holds what takes effect on `reached` or later and lets it go at `from`.
+fn move_waiting(machine: &mut Machine, reached: u64, from: u64) {
+    machine.hold(frame(reached)).release(frame(from));
+}
+
+fn state_on(transport: &Transport, at: u64) -> PlayState {
+    transport.at(frame(at)).position_at(frame(at)).state
+}
+
 #[test]
-fn a_postponed_command_does_what_one_given_later_does() {
+fn a_command_let_go_later_does_what_one_given_later_does() {
     let commands = [
         vec![play(At::NextBlock)],
         vec![play(At::NextBlock), seek(8.0, At::NextBlock)],
@@ -422,7 +431,7 @@ fn a_postponed_command_does_what_one_given_later_does() {
             give(&mut moved, command.clone(), 0);
             give(&mut late, command.clone(), 30_000);
         }
-        let _ = moved.postpone(frame(30_000));
+        move_waiting(&mut moved, 0, 30_000);
         assert_eq!(moved.deadline(), late.deadline(), "{commands:?}");
         for end in (0..200_000).step_by(1_000) {
             let position = |machine: &Machine| {
@@ -438,17 +447,65 @@ fn a_postponed_command_does_what_one_given_later_does() {
     }
 }
 
+/// `advance` has not been called for ten seconds: the play took effect all the same.
 #[test]
-fn a_postponed_command_waits_and_a_later_one_does_not() {
+fn a_command_that_took_effect_is_not_held_though_not_advanced_to() {
     let mut machine = machine();
     give(&mut machine, play(At::NextBlock), 0);
-    assert!(machine.postpone(frame(600)).is_some());
-    give(&mut machine, seek(8.0, At::NextBlock), 0);
+    move_waiting(&mut machine, 480_000, 484_800);
+    assert_eq!(state_on(machine.transport(), 0), PlayState::Playing);
+    assert_eq!(
+        beat_on(machine.transport().at(frame(480_000)), 480_000),
+        beat(20.0)
+    );
+}
+
+/// Advanced to 4096 while a reader has computed to 8896, past the play on 4800.
+#[test]
+fn a_command_a_reader_is_past_is_not_held() {
+    let mut machine = machine();
+    give(&mut machine, play(At::NextBlock), 4_800);
+    machine.advance(frame(4_096));
+    move_waiting(&mut machine, 8_896, 13_696);
+    assert_eq!(state_on(machine.transport(), 8_704), PlayState::Playing);
+    assert_eq!(state_on(machine.transport(), 4_800), PlayState::Playing);
+}
+
+/// A play on `reached` itself is computed by nobody, and is held.
+#[test]
+fn a_command_on_the_first_frame_not_computed_is_held() {
+    let mut machine = machine();
+    give(&mut machine, play(At::Frame(frame(600))), 0);
+    move_waiting(&mut machine, 600, 700);
+    assert_eq!(state_on(machine.transport(), 600), PlayState::Stopped);
+    assert_eq!(state_on(machine.transport(), 700), PlayState::Playing);
+    move_waiting(&mut machine, 699, 900);
+    assert_eq!(state_on(machine.transport(), 900), PlayState::Playing);
+    assert_eq!(state_on(machine.transport(), 700), PlayState::Stopped);
+}
+
+/// A held command is on no snapshot and ends on no `advance`, so dropping it puts it back.
+#[test]
+fn a_hold_that_is_dropped_leaves_every_command_where_it_was() {
+    let mut machine = machine();
+    let later = At::Frame(frame(90_000));
+    give(&mut machine, play(later), 0);
+    give(&mut machine, seek(8.0, At::Beat(beat(1.0))), 0);
+    give(&mut machine, stop(StopMode::Stop, At::NextBar), 0);
+    let before = machine.transport().clone();
+    let held = machine.hold(frame(0));
+    assert_eq!(state_on(held.transport(), 90_000), PlayState::Stopped);
+    drop(held);
+    assert_eq!(machine.transport(), &before);
     assert_eq!(machine.deadline(), Some(frame(0)));
-    assert!(machine.postpone(frame(600)).is_some());
-    assert_eq!(machine.deadline(), Some(frame(600)));
-    // Nothing is left to move.
-    assert!(machine.postpone(frame(500)).is_none());
-    assert_eq!(machine.advance(frame(599)), None);
-    assert!(machine.advance(frame(600)).is_some());
+}
+
+/// Letting go at an earlier frame than the hold is as dropping it: readers computed up to there.
+#[test]
+fn nothing_is_let_go_before_the_frame_it_was_held_from() {
+    let mut machine = machine();
+    give(&mut machine, play(At::Frame(frame(600))), 0);
+    move_waiting(&mut machine, 600, 100);
+    assert_eq!(state_on(machine.transport(), 599), PlayState::Stopped);
+    assert_eq!(state_on(machine.transport(), 600), PlayState::Playing);
 }

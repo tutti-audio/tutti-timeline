@@ -18,6 +18,8 @@ struct Pending {
     command: Command,
     /// The first frame it can take effect on, from which its time is resolved.
     from: Frame,
+    /// Held back by [`Machine::hold`]: it has no frame until it is let go.
+    is_held: bool,
 }
 
 /// When a pending command is due under the snapshot in force.
@@ -101,6 +103,49 @@ pub struct Cancelled<'a> {
     pub commands: Vec<WaitingCommand>,
     /// The new snapshot to hand to your readers, or `None` if cancelling did not change it.
     pub transport: Option<&'a Transport>,
+}
+
+/// The commands a [`Machine`] holds back, from [`Machine::hold`].
+///
+/// [`release`](Self::release) lets them go. Dropping this puts each back as it was, also with a
+/// frame that readers have rendered by then: a change that failed calls for `release` if frames
+/// were rendered during it.
+///
+/// See [`Machine::hold`] for an example.
+#[derive(Debug)]
+#[must_use = "dropping it puts the commands back at once"]
+pub struct HeldCommands<'a> {
+    machine: &'a mut Machine,
+}
+
+impl HeldCommands<'_> {
+    /// Returns the machine's snapshot, with the held commands not in it.
+    ///
+    /// See [`Machine::hold`] for an example.
+    #[must_use]
+    pub fn transport(&self) -> &Transport {
+        &self.machine.transport
+    }
+
+    /// Lets the held commands go, none to take effect before frame `from`. Nor does one take
+    /// effect before the frame [`hold`](Machine::hold) was given, however early `from` is.
+    ///
+    /// Each then does what it would have done had it been given with that frame. Commands that
+    /// come to the same frame apply in the order you gave them. Read
+    /// [`Machine::transport`] again and give it to your readers.
+    ///
+    /// See [`Machine::hold`] for an example.
+    pub fn release(self, from: Frame) {
+        // The drop that follows finds nothing held. A held command takes effect on the frame
+        // it was held from or later as it is, so an earlier `from` moves it nowhere.
+        self.machine.release_held(Some(from));
+    }
+}
+
+impl Drop for HeldCommands<'_> {
+    fn drop(&mut self) {
+        self.machine.release_held(None);
+    }
 }
 
 /// The count that a snapshot has shown for the move a waiting command makes.
@@ -496,17 +541,18 @@ impl Machine {
         self.remove(chosen)
     }
 
-    /// Lets no waiting command take effect before frame `from`.
+    /// Holds back every waiting command that takes effect on `reached` or later, until the
+    /// returned value lets it go.
     ///
-    /// Each one then does what it would have done had it been given with `from` or a later frame.
-    /// Commands that come to the same frame apply in the order you gave them. A command given
-    /// afterwards is not affected.
+    /// `reached` is the first frame that no reader may have computed. What takes effect before it
+    /// stays, whether [`advance`](Self::advance) has passed it or not: a reader may have played
+    /// it. A held command is on no snapshot, so no reader starts it. A command with no frame yet,
+    /// such as a beat while stopped, is held too.
     ///
-    /// Use it when the first frame that can still be reached moves on after commands were
-    /// given, as when the latency of an audio graph grows: a reader that now computes further
-    /// ahead would be past the frame of a waiting command.
-    ///
-    /// Returns the new snapshot if the snapshot changed.
+    /// Use it when the first frame a command can take effect on is about to move on by an amount
+    /// you do not yet know, as when the latency of an audio graph grows. Give readers
+    /// [`HeldCommands::transport`], make the change, and [release](HeldCommands::release) the
+    /// commands at the new first frame.
     ///
     /// # Examples
     ///
@@ -523,24 +569,47 @@ impl Machine {
     ///
     /// let mut machine = Machine::new(transport);
     /// machine.command(Command::Play { at: At::NextBlock }, Frame::ZERO)?;
-    /// let _ = machine.postpone(Frame::new(600));
-    ///
-    /// let state = |frame: u64| {
+    /// let state = |transport: &Transport, frame: u64| {
     ///     let frame = Frame::new(frame);
-    ///     machine.transport().at(frame).position_at(frame).state
+    ///     transport.at(frame).position_at(frame).state
     /// };
-    /// assert_eq!(state(599), PlayState::Stopped);
-    /// assert_eq!(state(600), PlayState::Playing);
+    ///
+    /// let held = machine.hold(Frame::ZERO);
+    /// assert_eq!(state(held.transport(), 1_000), PlayState::Stopped);
+    /// held.release(Frame::new(600));
+    ///
+    /// assert_eq!(state(machine.transport(), 599), PlayState::Stopped);
+    /// assert_eq!(state(machine.transport(), 600), PlayState::Playing);
     /// # Ok::<(), tutti_timeline::CommandError>(())
     /// ```
-    pub fn postpone(&mut self, from: Frame) -> Option<&Transport> {
-        let from = from.max(self.clock);
-        let mut moved = false;
+    pub fn hold(&mut self, reached: Frame) -> HeldCommands<'_> {
+        let reached = reached.max(self.clock);
+        // What is still waiting once all before `reached` has been applied to a copy.
+        let ahead = self.ahead_to(reached);
+        let mut is_any = false;
         for pending in &mut self.pending {
-            moved |= pending.from < from;
-            pending.from = pending.from.max(from);
+            pending.is_held = ahead.pending.iter().any(|left| left.id == pending.id);
+            is_any |= pending.is_held;
         }
-        (moved && self.restate()).then_some(&self.transport)
+        if is_any {
+            self.restate();
+        }
+        HeldCommands { machine: self }
+    }
+
+    /// Lets the held commands go, none to take effect before `from`, if one is given.
+    fn release_held(&mut self, from: Option<Frame>) {
+        let mut is_any = false;
+        for pending in &mut self.pending {
+            if pending.is_held {
+                pending.is_held = false;
+                pending.from = from.map_or(pending.from, |from| pending.from.max(from));
+                is_any = true;
+            }
+        }
+        if is_any {
+            self.restate();
+        }
     }
 
     /// Returns how many applied commands were late, since the machine was made.
@@ -675,7 +744,12 @@ impl Machine {
         let from = from.max(self.clock);
         let id = self.next_id;
         self.pending
-            .try_push(Pending { id, command, from })
+            .try_push(Pending {
+                id,
+                command,
+                from,
+                is_held: false,
+            })
             .map_err(|full| CommandError::Full(full.element().command))?;
         self.next_id = id.next();
         let changed = self.restate();
@@ -1066,6 +1140,7 @@ impl Machine {
             id: self.next_id,
             command: command.clone(),
             from,
+            is_held: false,
         };
         let mut ahead = self.ahead_to(from);
         // What is due on `from` itself can bring the new command to it too.
@@ -1211,6 +1286,9 @@ impl Machine {
     }
 
     fn due(&self, pending: &Pending) -> Option<Due> {
+        if pending.is_held {
+            return None;
+        }
         let from = pending.from;
         let on = |frame| Due {
             frame,
