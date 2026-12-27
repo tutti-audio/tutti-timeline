@@ -180,7 +180,8 @@ impl Refusal {
 /// new snapshot. A change from that frame on reaches every reader in time.
 ///
 /// [`advance`](Self::advance) takes the first frame that **not every** reader has rendered:
-/// simply the frames rendered so far. The machine forgets everything before it.
+/// simply the frames rendered so far. What played before it does not change any more. The
+/// machine forgets it too, except for the [history](Self::set_history_length) it is told to keep.
 ///
 /// # When a command takes effect
 ///
@@ -410,33 +411,12 @@ impl Machine {
     pub fn cancel_if(
         &mut self,
         from: Frame,
-        mut predicate: impl FnMut(CommandId, &Command) -> bool,
+        predicate: impl FnMut(CommandId, &Command) -> bool,
     ) -> Cancelled<'_> {
         let from = from.max(self.clock);
         // What takes effect before `from` is found on a copy.
-        let ahead = self.ahead_to(from);
-        // All are asked before any is cancelled, so a panic leaves the machine whole.
-        let chosen: ArrayVec<bool, CAPACITY> = self
-            .pending
-            .iter()
-            .map(|p| ahead.pending.iter().any(|a| a.id == p.id) && predicate(p.id, &p.command))
-            .collect();
-        let mut commands = Vec::new();
-        for (pending, chosen) in core::mem::take(&mut self.pending).into_iter().zip(chosen) {
-            if chosen {
-                commands.push(WaitingCommand {
-                    id: pending.id,
-                    command: pending.command,
-                });
-            } else {
-                self.pending.push(pending);
-            }
-        }
-        let changed = !commands.is_empty() && self.restate();
-        Cancelled {
-            commands,
-            transport: changed.then_some(&self.transport),
-        }
+        let chosen = self.choose(&self.ahead_to(from), predicate);
+        self.remove(chosen)
     }
 
     /// Cancels the waiting commands that would undo `command`, which is about to be given, and
@@ -445,6 +425,10 @@ impl Machine {
     /// Call it before [`command`](Self::command), with the same `from`, when commands come from
     /// two places and one of them must not take back what the other asks for. `predicate` says
     /// which waiting commands may be cancelled, such as those of the other place.
+    ///
+    /// Only what would take effect after `command` is cancelled. What is due on the same frame
+    /// anyway applies first and cannot undo it, so it stays, with whatever `command` needs it
+    /// for: a stop at a beat takes effect at once by way of a play that is due with it.
     ///
     /// Nothing is cancelled unless `command` would take effect on the first frame it can, `from`
     /// or the newest frame advanced to: one timed for later was timed with what waits in view.
@@ -502,9 +486,14 @@ impl Machine {
                 transport: None,
             };
         }
-        self.cancel_if(from, |id, waiting| {
+        let from = from.max(self.clock);
+        // What takes effect on `from` without the command does so before it, and cannot undo it.
+        // It is also all the command can have been waiting for, as a beat does for a play.
+        let after = self.ahead_to(Frame::new(from.get().saturating_add(1)));
+        let chosen = self.choose(&after, |id, waiting| {
             command.is_undone_by(waiting) && predicate(id, waiting)
-        })
+        });
+        self.remove(chosen)
     }
 
     /// Returns how many applied commands were late, since the machine was made.
@@ -787,6 +776,23 @@ impl Machine {
 
     /// Returns the length given to [`set_history_length`](Self::set_history_length), zero at
     /// first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_timeline::{Machine, Transport};
+    /// use tutti_units::Samples;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// assert_eq!(machine.history_length(), Samples::ZERO);
+    /// machine.set_history_length(Samples::new(48_000));
+    /// assert_eq!(machine.history_length(), Samples::new(48_000));
+    /// ```
     #[must_use]
     pub fn history_length(&self) -> Samples {
         self.history.length
@@ -839,6 +845,28 @@ impl Machine {
     /// Returns the position on `frame`, from the transport of
     /// [`transport_at`](Self::transport_at), or `None` if `frame` is older than the history
     /// reaches.
+    ///
+    /// # Examples
+    ///
+    /// The beat that is heard by a sound card half a second behind, at 120 BPM and 48 kHz:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::{Beat, Frame, Samples};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let mut machine = Machine::new(transport);
+    /// machine.set_history_length(Samples::new(48_000));
+    /// machine.command(Command::Play { at: At::NextBlock }, Frame::ZERO)?;
+    /// machine.advance(Frame::new(72_000));
+    ///
+    /// let heard = machine.position_at(Frame::new(48_000)).unwrap();
+    /// assert_eq!(heard.beat, Beat::new(2.0));
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
     #[must_use]
     pub fn position_at(&self, frame: Frame) -> Option<Position> {
         self.transport_at(frame)
@@ -935,6 +963,39 @@ impl Machine {
             highest: self.highest,
             finished: ArrayVec::new(),
             history: History::new(self.history.known_from),
+        }
+    }
+
+    /// Returns, for each waiting command, whether it is still waiting in `ahead` and
+    /// `predicate` chooses it.
+    fn choose(
+        &self,
+        ahead: &Self,
+        mut predicate: impl FnMut(CommandId, &Command) -> bool,
+    ) -> ArrayVec<bool, CAPACITY> {
+        self.pending
+            .iter()
+            .map(|p| ahead.pending.iter().any(|a| a.id == p.id) && predicate(p.id, &p.command))
+            .collect()
+    }
+
+    /// Takes the chosen commands out of the queue.
+    fn remove(&mut self, chosen: ArrayVec<bool, CAPACITY>) -> Cancelled<'_> {
+        let mut commands = Vec::new();
+        for (pending, chosen) in core::mem::take(&mut self.pending).into_iter().zip(chosen) {
+            if chosen {
+                commands.push(WaitingCommand {
+                    id: pending.id,
+                    command: pending.command,
+                });
+            } else {
+                self.pending.push(pending);
+            }
+        }
+        let changed = !commands.is_empty() && self.restate();
+        Cancelled {
+            commands,
+            transport: changed.then_some(&self.transport),
         }
     }
 

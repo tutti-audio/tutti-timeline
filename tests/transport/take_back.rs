@@ -195,3 +195,28 @@ fn a_seek_lets_a_waiting_stop_stop_the_song() {
     let position = machine.position_at(frame(1_000)).unwrap();
     assert_eq!(position.state, PlayState::Stopped);
 }
+
+#[test]
+fn what_is_due_with_the_command_is_not_taken_back() {
+    for at in [At::NextBlock, At::Frame(frame(512))] {
+        let mut machine = Machine::new(song());
+        give(&mut machine, seek(8.0, at), 512);
+        let taken = machine.cancel_undoing_if(&pause(At::NextBlock), frame(512), |_, _| true);
+        assert!(taken.commands.is_empty(), "{at:?}");
+    }
+}
+
+#[test]
+fn what_the_command_waits_for_is_not_taken_back() {
+    let mut machine = Machine::new(stopped(tempo(120.0)));
+    give(&mut machine, play(At::NextBlock), 0);
+    give(&mut machine, play(At::Frame(frame(BEAT))), 0);
+    let stop = pause(At::Beat(beat(0.0)));
+    let taken = machine.cancel_undoing_if(&stop, Frame::ZERO, |_, _| true);
+    // Without the first play the stop would never take effect. The later one would undo it.
+    assert_eq!(taken.commands.len(), 1);
+    assert_eq!(taken.commands[0].command, play(At::Frame(frame(BEAT))));
+    give(&mut machine, stop, 0);
+    machine.advance(Frame::ZERO);
+    assert_eq!(machine.finished().len(), 2);
+}
