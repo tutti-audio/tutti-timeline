@@ -64,7 +64,8 @@ fn a_range_that_is_none_is_refused() {
     ] {
         assert!(BeatRangeTracker::new(beat(start)..beat(end)).is_none());
     }
-    assert!(BeatRangeTracker::new(..).is_some());
+    let open = BeatRangeTracker::new(..beat(2.0)).unwrap();
+    assert_eq!((open.start(), open.end()), (None, Some(beat(2.0))));
 }
 
 #[test]
@@ -287,4 +288,60 @@ fn following_does_not_allocate() {
             .count()
     });
     assert_eq!(passes, 6);
+}
+
+#[test]
+fn a_change_of_tempo_inside_a_range_moves_its_end() {
+    let slower = Command::Tempo {
+        map: tempo(60.0),
+        at: At::Frame(frame(2 * BEAT)),
+    };
+    let passes = with(&[slower], beat(1.0)..beat(3.0), 8 * BEAT);
+    assert_eq!(passes, [began(BEAT), ended(4 * BEAT, PassEnd::Reached)]);
+}
+
+#[test]
+fn without_a_start_it_waits_until_the_song_is_before_the_end() {
+    let passes = with(&[seek(0.0, 3 * BEAT)], ..beat(2.0), 6 * BEAT);
+    assert_eq!(
+        passes,
+        [
+            began(0),
+            ended(2 * BEAT, PassEnd::Reached),
+            began(3 * BEAT),
+            ended(5 * BEAT, PassEnd::Reached),
+        ]
+    );
+}
+
+#[test]
+fn an_open_range_is_from_play_to_stop() {
+    let play = Command::Play {
+        at: At::Frame(frame(2 * BEAT)),
+    };
+    let commands = [stop(BEAT), play, stop(3 * BEAT)];
+    let passes = with(&commands, .., 5 * BEAT);
+    assert_eq!(
+        passes,
+        [
+            began(0),
+            ended(BEAT, PassEnd::Stopped),
+            began(2 * BEAT),
+            ended(3 * BEAT, PassEnd::Stopped),
+        ]
+    );
+}
+
+#[test]
+fn a_seek_back_to_the_start_begins_another_pass() {
+    let passes = with(&[seek(1.0, 3 * BEAT)], beat(1.0)..beat(2.0), 5 * BEAT);
+    assert_eq!(
+        passes,
+        [
+            began(BEAT),
+            ended(2 * BEAT, PassEnd::Reached),
+            began(3 * BEAT),
+            ended(4 * BEAT, PassEnd::Reached),
+        ]
+    );
 }

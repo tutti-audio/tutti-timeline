@@ -124,6 +124,18 @@ impl BeatRangeTracker {
         })
     }
 
+    /// Returns the beat the range starts on, or `None` if it has no start.
+    #[must_use]
+    pub fn start(&self) -> Option<Beat> {
+        self.start
+    }
+
+    /// Returns the beat the range ends on, or `None` if it has no end.
+    #[must_use]
+    pub fn end(&self) -> Option<Beat> {
+        self.end
+    }
+
     /// Follows the song over `frames` and returns the passes that begin and end in them.
     ///
     /// Give it each span once, in order, with a transport that was in force for it: the current
