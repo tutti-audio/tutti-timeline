@@ -400,3 +400,55 @@ fn a_loop_that_would_be_too_short_is_refused_at_the_call() {
     give(&mut machine, fast, 0);
     too_short(&mut machine, set);
 }
+
+#[test]
+fn a_postponed_command_does_what_one_given_later_does() {
+    let commands = [
+        vec![play(At::NextBlock)],
+        vec![play(At::NextBlock), seek(8.0, At::NextBlock)],
+        vec![
+            play(At::Frame(frame(100))),
+            stop(StopMode::Stop, At::NextBlock),
+        ],
+        vec![
+            play(At::NextBlock),
+            stop(StopMode::Pause, At::Beat(beat(1.0))),
+        ],
+        vec![play(At::NextBar), seek(2.0, At::Frame(frame(90_000)))],
+    ];
+    for commands in commands {
+        let (mut moved, mut late) = (machine(), machine());
+        for command in &commands {
+            give(&mut moved, command.clone(), 0);
+            give(&mut late, command.clone(), 30_000);
+        }
+        let _ = moved.postpone(frame(30_000));
+        assert_eq!(moved.deadline(), late.deadline(), "{commands:?}");
+        for end in (0..200_000).step_by(1_000) {
+            let position = |machine: &Machine| {
+                let transport = machine.transport().at(frame(end));
+                transport.position_at(frame(end))
+            };
+            let (moved_to, given_late) = (position(&moved), position(&late));
+            assert_eq!(moved_to, given_late, "{commands:?} on {end}");
+        }
+        moved.advance(frame(200_000));
+        late.advance(frame(200_000));
+        assert_eq!(moved.finished(), late.finished(), "{commands:?}");
+    }
+}
+
+#[test]
+fn a_postponed_command_waits_and_a_later_one_does_not() {
+    let mut machine = machine();
+    give(&mut machine, play(At::NextBlock), 0);
+    assert!(machine.postpone(frame(600)).is_some());
+    give(&mut machine, seek(8.0, At::NextBlock), 0);
+    assert_eq!(machine.deadline(), Some(frame(0)));
+    assert!(machine.postpone(frame(600)).is_some());
+    assert_eq!(machine.deadline(), Some(frame(600)));
+    // Nothing is left to move.
+    assert!(machine.postpone(frame(500)).is_none());
+    assert_eq!(machine.advance(frame(599)), None);
+    assert!(machine.advance(frame(600)).is_some());
+}

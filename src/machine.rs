@@ -496,6 +496,53 @@ impl Machine {
         self.remove(chosen)
     }
 
+    /// Lets no waiting command take effect before frame `from`.
+    ///
+    /// Each one then does what it would have done had it been given with `from` or a later frame.
+    /// Commands that come to the same frame apply in the order you gave them. A command given
+    /// afterwards is not affected.
+    ///
+    /// Use it when the first frame that can still be reached moves on after commands were
+    /// given, as when the latency of an audio graph grows: a reader that now computes further
+    /// ahead would be past the frame of a waiting command.
+    ///
+    /// Returns the new snapshot if the snapshot changed.
+    ///
+    /// # Examples
+    ///
+    /// A play that waited for frame 0 starts at frame 600:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, PlayState, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// machine.command(Command::Play { at: At::NextBlock }, Frame::ZERO)?;
+    /// let _ = machine.postpone(Frame::new(600));
+    ///
+    /// let state = |frame: u64| {
+    ///     let frame = Frame::new(frame);
+    ///     machine.transport().at(frame).position_at(frame).state
+    /// };
+    /// assert_eq!(state(599), PlayState::Stopped);
+    /// assert_eq!(state(600), PlayState::Playing);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    pub fn postpone(&mut self, from: Frame) -> Option<&Transport> {
+        let from = from.max(self.clock);
+        let mut moved = false;
+        for pending in &mut self.pending {
+            moved |= pending.from < from;
+            pending.from = pending.from.max(from);
+        }
+        (moved && self.restate()).then_some(&self.transport)
+    }
+
     /// Returns how many applied commands were late, since the machine was made.
     ///
     /// A command is late when its time passed before it could take effect. That includes a beat
