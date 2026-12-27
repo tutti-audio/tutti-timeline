@@ -1,7 +1,7 @@
 use crate::at::At;
 use crate::command::{Command, CommandError, CommandId, CommandResult, FinishedCommand, StopMode};
 use crate::loop_region::LoopTooShort;
-use crate::transport::{Change, Playback, Transport};
+use crate::transport::{Change, Locates, Playback, Transport};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use arrayvec::ArrayVec;
@@ -51,6 +51,15 @@ pub struct Cancelled<'a> {
     pub commands: Vec<WaitingCommand>,
     /// The new snapshot to hand to your readers, or `None` if cancelling did not change it.
     pub transport: Option<&'a Transport>,
+}
+
+/// The count that a snapshot has shown for the move a waiting command makes.
+#[derive(Clone, Copy, Debug)]
+struct Shown {
+    id: CommandId,
+    frame: Frame,
+    beat: Beat,
+    locates: Locates,
 }
 
 /// Why a command is not accepted, whatever room the queue has.
@@ -156,6 +165,10 @@ pub struct Machine {
     late: u64,
     /// The number of the next command.
     next_id: CommandId,
+    /// The counts shown for the moves of waiting commands.
+    shown: ArrayVec<Shown, CAPACITY>,
+    /// The highest count of locates shown for any move.
+    highest: u64,
     /// Those that ended in the last `advance`, which had at most `CAPACITY` pending.
     finished: ArrayVec<FinishedCommand, CAPACITY>,
 }
@@ -191,6 +204,7 @@ impl Machine {
         };
         // A new machine has nothing queued.
         transport.set_next(None);
+        let highest = transport.locates().get();
         Self {
             transport,
             pending: ArrayVec::new(),
@@ -198,6 +212,8 @@ impl Machine {
             play_start,
             late: 0,
             next_id: CommandId::FIRST,
+            shown: ArrayVec::new(),
+            highest,
             finished: ArrayVec::new(),
         }
     }
@@ -634,6 +650,12 @@ impl Machine {
             change.transport.set_next(after);
             Some(Arc::new(change))
         });
+        // What this snapshot shows is remembered, for the commands still waiting.
+        self.highest = ahead.highest;
+        self.shown = ahead.shown;
+        let pending = &self.pending;
+        self.shown
+            .retain(|shown| pending.iter().any(|p| p.id == shown.id));
         let mut transport = self.transport.clone();
         transport.set_next(next);
         let changed = transport != self.transport;
@@ -671,14 +693,45 @@ impl Machine {
                 if matches!(pending.command, Command::Stop { .. }) {
                     self.cancel_plays(&mut queue[..index]);
                 }
+                let locates = self.transport.locates();
                 if self.apply(pending.command, now) {
                     self.transport.count_change(now);
                     changed = true;
+                }
+                if self.transport.locates() != locates {
+                    self.number(pending.id, now, locates);
                 }
             }
         }
         self.pending.extend(queue.into_iter().flatten());
         changed
+    }
+
+    /// Numbers the move that command `id` made on `frame`, where the count was `before`.
+    ///
+    /// The count it was shown with stays, if it is shown for the same move and the counts still
+    /// grow. If not, it takes a count that no snapshot has shown.
+    fn number(&mut self, id: CommandId, frame: Frame, before: Locates) {
+        let beat = match self.transport.playback() {
+            Playback::Stopped { beat } => beat,
+            Playback::Playing { from, .. } => from,
+        };
+        let place = self.shown.iter().position(|shown| shown.id == id);
+        let kept = place.map(|place| self.shown.swap_remove(place));
+        let locates = kept
+            .filter(|shown| shown.frame == frame && shown.beat == beat)
+            .map(|shown| shown.locates)
+            .filter(|locates| locates.get() > before.get())
+            .unwrap_or_else(|| Locates::new(self.highest.saturating_add(1)));
+        self.highest = self.highest.max(locates.get());
+        // There is one for each waiting command at most.
+        self.shown.push(Shown {
+            id,
+            frame,
+            beat,
+            locates,
+        });
+        self.transport.number_locate(locates);
     }
 
     /// Cancels the plays among `given_before`, the pending commands given before a stop.
