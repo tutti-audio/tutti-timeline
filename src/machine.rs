@@ -3,6 +3,7 @@ use crate::command::{Command, CommandError, CommandId, CommandResult, FinishedCo
 use crate::loop_region::LoopTooShort;
 use crate::transport::{Change, Playback, Transport};
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use arrayvec::ArrayVec;
 use tutti_units::{Beat, Frame};
 
@@ -32,6 +33,41 @@ pub struct Queued<'a> {
     pub id: CommandId,
     /// The new snapshot to hand to your readers, or `None` if the command did not change it.
     pub transport: Option<&'a Transport>,
+}
+
+/// A command that was waiting in a [`Machine`], given back by [`Machine::cancel_if`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaitingCommand {
+    /// The number [`Machine::command`] gave it.
+    pub id: CommandId,
+    /// The command.
+    pub command: Command,
+}
+
+/// What [`Machine::cancel_if`] cancelled.
+#[derive(Clone, Debug)]
+pub struct Cancelled<'a> {
+    /// The cancelled commands, in the order they were given.
+    pub commands: Vec<WaitingCommand>,
+    /// The new snapshot to hand to your readers, or `None` if cancelling did not change it.
+    pub transport: Option<&'a Transport>,
+}
+
+/// Why a command is not accepted, whatever room the queue has.
+enum Refusal {
+    Invalid,
+    PlayAtBeat,
+    LoopTooShort(LoopTooShort),
+}
+
+impl Refusal {
+    fn into_error(self, command: Command) -> CommandError {
+        match self {
+            Self::Invalid => CommandError::Invalid(command),
+            Self::PlayAtBeat => CommandError::PlayAtBeat(command),
+            Self::LoopTooShort(reason) => CommandError::LoopTooShort { command, reason },
+        }
+    }
 }
 
 /// Takes play, stop, seek, loop and tempo commands and applies each at its moment.
@@ -102,6 +138,9 @@ pub struct Queued<'a> {
 ///
 /// Commands due on the same frame apply in the order you gave them. [`Command::Stop`] also
 /// cancels the plays given before it that are still waiting.
+///
+/// A command that has not taken effect yet can be taken back with
+/// [`cancel_if`](Self::cancel_if).
 ///
 /// # Memory
 ///
@@ -220,6 +259,118 @@ impl Machine {
     #[must_use]
     pub fn pending(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Returns whether [`command`](Self::command) would accept `command` now, if the queue has
+    /// room for it.
+    ///
+    /// A full queue is not reported. Ask [`pending`](Self::pending) for that, which is at most
+    /// [`CAPACITY`](Self::CAPACITY).
+    ///
+    /// # Errors
+    ///
+    /// As [`command`](Self::command), with each error holding a clone of `command`, and never
+    /// [`CommandError::Full`].
+    ///
+    /// # Examples
+    ///
+    /// Ask before giving up a command to the machine:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, CommandError, Machine, Transport};
+    /// use tutti_units::Beat;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let machine = Machine::new(transport);
+    /// assert!(machine.check(&Command::Play { at: At::NextBar }).is_ok());
+    ///
+    /// let play = Command::Play { at: At::Beat(Beat::new(4.0)) };
+    /// assert_eq!(machine.check(&play), Err(CommandError::PlayAtBeat(play.clone())));
+    /// ```
+    pub fn check(&self, command: &Command) -> Result<(), CommandError> {
+        match self.refusal(command) {
+            None => Ok(()),
+            Some(refusal) => Err(refusal.into_error(command.clone())),
+        }
+    }
+
+    /// Cancels the waiting commands that `predicate` returns `true` for, and gives them back.
+    ///
+    /// `from` is the first frame that no reader has rendered, as for
+    /// [`command`](Self::command). A command that takes effect before it is past cancelling, and
+    /// `predicate` is not asked about it. The others are asked about in the order given. A
+    /// cancelled command is never in [`finished`](Self::finished) and never counts as
+    /// [late](Self::late_commands). The commands that stay take effect as if the cancelled ones
+    /// had never been given, so none moves to before `from`.
+    ///
+    /// If `predicate` panics, nothing is cancelled.
+    ///
+    /// # Examples
+    ///
+    /// Take back the tempo changes that are still to come:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::{Bpm, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let map = TempoMap::constant(Bpm::new(90.0).unwrap());
+    /// let change = Command::Tempo { map, at: At::Frame(Frame::new(1_000)) };
+    /// let id = machine.command(change, Frame::ZERO)?.id;
+    ///
+    /// let cancelled = machine.cancel_if(Frame::ZERO, |_, command| {
+    ///     matches!(command, Command::Tempo { .. })
+    /// });
+    /// assert_eq!(cancelled.commands[0].id, id);
+    /// assert!(cancelled.transport.is_some());
+    /// assert_eq!(machine.pending(), 0);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use = "the cancelled commands are lost, and readers keep the old snapshot"]
+    pub fn cancel_if(
+        &mut self,
+        from: Frame,
+        mut predicate: impl FnMut(CommandId, &Command) -> bool,
+    ) -> Cancelled<'_> {
+        let from = from.max(self.clock);
+        // What takes effect before `from` is found on a copy.
+        let mut ahead = self.clone();
+        ahead.transport.set_next(None);
+        ahead.finished.clear();
+        while let Some(frame) = ahead.deadline().filter(|frame| *frame < from) {
+            ahead.step(frame);
+        }
+        // All are asked before any is cancelled, so a panic leaves the machine whole.
+        let chosen: ArrayVec<bool, CAPACITY> = self
+            .pending
+            .iter()
+            .map(|p| ahead.pending.iter().any(|a| a.id == p.id) && predicate(p.id, &p.command))
+            .collect();
+        let mut commands = Vec::new();
+        for (pending, chosen) in core::mem::take(&mut self.pending).into_iter().zip(chosen) {
+            if chosen {
+                commands.push(WaitingCommand {
+                    id: pending.id,
+                    command: pending.command,
+                });
+            } else {
+                self.pending.push(pending);
+            }
+        }
+        let changed = !commands.is_empty() && self.restate();
+        Cancelled {
+            commands,
+            transport: changed.then_some(&self.transport),
+        }
     }
 
     /// Returns how many applied commands were late, since the machine was made.
@@ -348,22 +499,8 @@ impl Machine {
     /// # Ok::<(), tutti_timeline::CommandError>(())
     /// ```
     pub fn command(&mut self, command: Command, from: Frame) -> Result<Queued<'_>, CommandError> {
-        let at = command.at();
-        let seek_is_valid = !matches!(&command, Command::Seek { to, .. } if !to.get().is_finite());
-        if !at.is_valid() || !seek_is_valid {
-            return Err(CommandError::Invalid(command));
-        }
-        if matches!(
-            command,
-            Command::Play {
-                at: At::Beat(_),
-                ..
-            }
-        ) {
-            return Err(CommandError::PlayAtBeat(command));
-        }
-        if let Err(reason) = self.check_loops(&command) {
-            return Err(CommandError::LoopTooShort { command, reason });
+        if let Some(refusal) = self.refusal(&command) {
+            return Err(refusal.into_error(command));
         }
         let from = from.max(self.clock);
         let id = self.next_id;
@@ -577,6 +714,23 @@ impl Machine {
                 }
             }
         }
+    }
+
+    fn refusal(&self, command: &Command) -> Option<Refusal> {
+        let seek_is_valid = !matches!(command, Command::Seek { to, .. } if !to.get().is_finite());
+        if !command.at().is_valid() || !seek_is_valid {
+            return Some(Refusal::Invalid);
+        }
+        if matches!(
+            command,
+            Command::Play {
+                at: At::Beat(_),
+                ..
+            }
+        ) {
+            return Some(Refusal::PlayAtBeat);
+        }
+        self.check_loops(command).err().map(Refusal::LoopTooShort)
     }
 
     /// Whether every loop and tempo map that could be in force together with `command`'s would

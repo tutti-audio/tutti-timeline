@@ -1,0 +1,272 @@
+//! Checking a command before it is given, and cancelling those that wait. At 120 BPM and 48 kHz
+//! a beat is 24 000 frames.
+
+use crate::common::*;
+use tutti_timeline::{At, Cancelled, Command, CommandError, CommandId, Machine, StopMode};
+
+fn on(at: u64) -> At {
+    At::Frame(frame(at))
+}
+
+fn rolling() -> Machine {
+    Machine::new(playing(stopped(tempo(120.0)), 0, 0.0))
+}
+
+fn change(value: f64, at: At) -> Command {
+    Command::Tempo {
+        map: tempo(value),
+        at,
+    }
+}
+
+fn seek(to: f64, at: At) -> Command {
+    Command::Seek { to: beat(to), at }
+}
+
+fn give(machine: &mut Machine, command: Command) -> CommandId {
+    machine.command(command, frame(0)).unwrap().id
+}
+
+fn ids(cancelled: &Cancelled<'_>) -> Vec<CommandId> {
+    cancelled.commands.iter().map(|c| c.id).collect()
+}
+
+#[test]
+fn the_chosen_commands_are_given_back_and_never_end() {
+    let mut machine = rolling();
+    let first = give(&mut machine, change(90.0, on(1_000)));
+    let second = give(&mut machine, seek(8.0, on(2_000)));
+    let third = give(&mut machine, change(60.0, on(3_000)));
+    let cancelled = machine.cancel_if(frame(0), |_, c| matches!(c, Command::Tempo { .. }));
+    assert_eq!(ids(&cancelled), [first, third]);
+    assert_eq!(cancelled.commands[0].command, change(90.0, on(1_000)));
+    let snapshot = cancelled.transport.expect("the snapshot changed").clone();
+    assert_eq!(snapshot.at(frame(3_000)).tempo_map(), &tempo(120.0));
+    assert_eq!(
+        (machine.pending(), machine.deadline()),
+        (1, Some(frame(2_000)))
+    );
+    machine.advance(frame(10_000));
+    let ended: Vec<_> = machine.finished().iter().map(|end| end.id).collect();
+    assert_eq!(ended, [second]);
+    assert_eq!(machine.late_commands(), 0);
+}
+
+#[test]
+fn cancelling_nothing_changes_nothing() {
+    let mut machine = rolling();
+    give(&mut machine, change(90.0, on(1_000)));
+    let before = machine.transport().clone();
+    let cancelled = machine.cancel_if(frame(0), |_, _| false);
+    assert!(cancelled.commands.is_empty() && cancelled.transport.is_none());
+    assert_eq!(machine.transport(), &before);
+    assert_eq!(machine.pending(), 1);
+}
+
+/// A command a reader may already have rendered is not asked about, though `advance` has not
+/// passed it.
+#[test]
+fn a_command_due_before_from_stays() {
+    let mut machine = rolling();
+    give(&mut machine, change(90.0, on(1_000)));
+    let later = give(&mut machine, change(60.0, on(5_000)));
+    let mut asked = Vec::new();
+    let cancelled = machine.cancel_if(frame(1_001), |id, _| {
+        asked.push(id);
+        true
+    });
+    assert_eq!(ids(&cancelled), [later]);
+    assert_eq!(asked, [later]);
+    assert_eq!(machine.pending(), 1);
+    // On its own frame nothing has rendered it, so it can still go.
+    let cancelled = machine.cancel_if(frame(1_000), |_, _| true);
+    assert_eq!(cancelled.commands.len(), 1);
+}
+
+/// With a slower tempo cancelled, the frame of a beat after it moves.
+#[test]
+fn a_beat_command_moves_when_a_tempo_change_before_it_is_cancelled() {
+    let mut machine = rolling();
+    let slower = give(&mut machine, change(60.0, on(1_000)));
+    give(&mut machine, seek(8.0, At::Beat(beat(1.0))));
+    machine.advance(frame(500));
+    assert_eq!(machine.deadline(), Some(frame(1_000)));
+    let cancelled = machine.cancel_if(frame(1_000), |id, _| id == slower);
+    assert_eq!(cancelled.commands.len(), 1);
+    assert_eq!(machine.deadline(), Some(frame(24_000)));
+}
+
+#[test]
+fn a_panic_in_the_predicate_cancels_nothing() {
+    let mut machine = rolling();
+    give(&mut machine, change(90.0, on(1_000)));
+    give(&mut machine, change(60.0, on(2_000)));
+    let before = machine.transport().clone();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut asked = 0;
+        let _ = machine.cancel_if(frame(0), |_, _| {
+            asked += 1;
+            assert!(asked < 2, "the second");
+            true
+        });
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(machine.pending(), 2);
+    assert_eq!(machine.transport(), &before);
+}
+
+#[test]
+fn a_full_queue_is_not_checked_for() {
+    let mut machine = rolling();
+    for n in 0..Machine::CAPACITY as u64 {
+        give(&mut machine, seek(1.0, on(1_000 + n)));
+    }
+    let command = seek(2.0, At::NextBlock);
+    assert_eq!(machine.check(&command), Ok(()));
+    assert_eq!(
+        machine.command(command.clone(), frame(0)).unwrap_err(),
+        CommandError::Full(command)
+    );
+}
+
+/// The next of a fixed series of numbers below `bound`.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % bound
+    }
+
+    fn command(&mut self, now: u64) -> Command {
+        let at = match self.below(5) {
+            0 => on(now + self.below(60_000)),
+            1 => At::Beat(beat(self.below(24) as f64 * 0.5)),
+            2 => At::NextGrid(length(1.0)),
+            3 => At::NextBar,
+            _ => At::NextBlock,
+        };
+        match self.below(6) {
+            0 => Command::Play { at },
+            1 => Command::Stop {
+                at,
+                mode: [StopMode::Stop, StopMode::Pause][self.below(2) as usize],
+            },
+            2 => seek(self.below(16) as f64, at),
+            3 => Command::Loop {
+                // The last of these is shorter than a block at the faster tempos.
+                region: [None, Some(region(0.0, 4.0)), Some(region(1.0, 1.003))]
+                    [self.below(3) as usize],
+                at,
+            },
+            4 => change([60.0, 120.0, 240.0, 999.0][self.below(4) as usize], at),
+            _ => Command::Meter {
+                map: meter(&[(0.0, 3 + self.below(3) as u32, 4)]),
+                at,
+            },
+        }
+    }
+}
+
+#[test]
+fn check_and_command_agree() {
+    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+    let mut refused = 0;
+    for _ in 0..200 {
+        let mut machine = rolling();
+        for _ in 0..30 {
+            let command = numbers.command(0);
+            let checked = machine.check(&command);
+            match machine.command(command, frame(0)) {
+                Ok(_) | Err(CommandError::Full(_)) => assert_eq!(checked, Ok(())),
+                Err(error) => {
+                    refused += 1;
+                    assert_eq!(checked, Err(error));
+                }
+            }
+        }
+    }
+    assert!(refused > 100, "{refused}");
+}
+
+enum Step {
+    Give(Command, u64),
+    Advance(u64),
+}
+
+/// A machine that got `steps`, but not the commands at `left_out`.
+fn replay(start: &Machine, steps: &[Step], left_out: &[usize]) -> Machine {
+    let mut machine = start.clone();
+    for (index, step) in steps.iter().enumerate() {
+        match step {
+            Step::Give(command, from) if !left_out.contains(&index) => {
+                machine.command(command.clone(), frame(*from)).unwrap();
+            }
+            Step::Give(..) => {}
+            Step::Advance(now) => {
+                machine.advance(frame(*now));
+            }
+        }
+    }
+    machine
+}
+
+/// After any cancels, the machine is as one that never got the cancelled commands.
+#[test]
+fn a_cancelled_command_leaves_no_trace() {
+    let mut numbers = Numbers(0x2545_f491_4f6c_dd1d);
+    let mut gone = 0;
+    for case in 0..300 {
+        let start = if case % 2 == 0 {
+            rolling()
+        } else {
+            Machine::new(stopped(tempo(120.0)))
+        };
+        let mut machine = start.clone();
+        let (mut steps, mut left_out) = (Vec::new(), Vec::new());
+        let mut given: Vec<(CommandId, usize)> = Vec::new();
+        let (mut now, mut from) = (0, 0);
+        for _ in 0..40 {
+            match numbers.below(6) {
+                0 => {
+                    now = from.max(now + numbers.below(30_000));
+                    from = now;
+                    machine.advance(frame(now));
+                    steps.push(Step::Advance(now));
+                }
+                1 => {
+                    from += numbers.below(5_000);
+                    let pick = numbers.below(3);
+                    let cancelled = machine.cancel_if(frame(from), |id, _| {
+                        let place = given.iter().position(|(given, _)| *given == id);
+                        place.is_some_and(|place| (place as u64 + pick).is_multiple_of(2))
+                    });
+                    for command in &cancelled.commands {
+                        let found = given.iter().find(|(id, _)| *id == command.id);
+                        left_out.push(found.unwrap().1);
+                        gone += 1;
+                    }
+                }
+                _ => {
+                    let command = numbers.command(from);
+                    if let Ok(queued) = machine.command(command.clone(), frame(from)) {
+                        given.push((queued.id, steps.len()));
+                        steps.push(Step::Give(command, from));
+                    }
+                }
+            }
+            let other = replay(&start, &steps, &left_out);
+            assert_eq!(machine.transport(), other.transport(), "case {case}");
+            assert_eq!(machine.deadline(), other.deadline(), "case {case}");
+            assert_eq!(machine.pending(), other.pending(), "case {case}");
+            assert_eq!(
+                machine.late_commands(),
+                other.late_commands(),
+                "case {case}"
+            );
+        }
+    }
+    assert!(gone > 1_000, "{gone}");
+}
