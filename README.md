@@ -10,6 +10,8 @@ a media player, for Rust programs that make sound.
 - Start, stop or jump on a chosen instant: a beat, the next bar, or right away.
 - Loop a part of the song, and change the tempo while it plays.
 - Ask where the song is, down to a single sample: beat, bar and tempo.
+- Ask where it was, for what a sound card is only now playing.
+- Follow a range of beats through loops and seeks, to record it or export it.
 - Inside a plugin, follow the host program's transport.
 - Reading the position never allocates.
 

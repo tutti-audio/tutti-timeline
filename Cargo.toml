@@ -31,7 +31,8 @@ debug_assert_with_mut_call = "warn"
 [features]
 default = []
 # `Serialize`/`Deserialize` on `At`, `LoopRegion`, `TimeMap` and its slopes, each read back
-# through its own check, with the unit newtypes they are built from, and on `StopMode`.
+# through its own check, with the unit newtypes they are built from, and on `StopMode` and
+# `Position` with its parts.
 serde = ["dep:serde", "tutti-units/serde", "tutti-tempo/serde", "tutti-music/serde"]
 
 [dependencies]

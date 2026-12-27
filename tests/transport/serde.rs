@@ -2,8 +2,12 @@
 
 use ::serde::Deserialize;
 use ::serde::de::value::{Error, MapAccessDeserializer, MapDeserializer};
-use tutti_timeline::{At, SecondsPerBeat, SecondsPerSecond, Segment, StopMode, TimeMap};
-use tutti_units::{Beat, BeatDuration, Frame, Seconds};
+use tutti_music::MeterMap;
+use tutti_tempo::TempoMap;
+use tutti_timeline::{
+    At, Playback, Position, SecondsPerBeat, SecondsPerSecond, Segment, StopMode, TimeMap, Transport,
+};
+use tutti_units::{Beat, BeatDuration, Bpm, Frame, SampleRate, Samples, Seconds};
 
 /// Reads `At`'s variant `name` holding `figure`, past what JSON can write (NaN, infinity).
 fn read(name: &'static str, figure: f64) -> Result<At, Error> {
@@ -99,4 +103,27 @@ fn each_stop_mode_reads_and_writes_as_its_name() {
         assert_eq!(serde_json::from_str::<StopMode>(text).unwrap(), mode);
     }
     assert!(serde_json::from_str::<StopMode>(r#""Rewind""#).is_err());
+}
+
+#[test]
+fn a_position_reads_back_as_it_was_written() {
+    let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    let transport = Transport::new(
+        tempo,
+        MeterMap::default(),
+        SampleRate::HZ_48000,
+        Samples::new(64),
+    );
+    let playing = Playback::Playing {
+        since: Frame::ZERO,
+        from: Beat::new(3.5),
+    };
+    let transport = transport.with_playback(playing).unwrap();
+    let position = transport.position_at(Frame::new(60_000));
+    let text = serde_json::to_string(&position).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Position>(&text).unwrap(),
+        position,
+        "{text}"
+    );
 }

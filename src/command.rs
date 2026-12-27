@@ -177,6 +177,20 @@ impl Command {
             | Self::Meter { at, .. } => at,
         }
     }
+
+    /// Whether `later`, taking effect after this command, would undo it. The table is in
+    /// [`Machine::cancel_undoing_if`](crate::Machine::cancel_undoing_if).
+    pub(crate) fn is_undone_by(&self, later: &Command) -> bool {
+        matches!(
+            (self, later),
+            (Self::Play { .. }, Self::Stop { .. })
+                | (Self::Stop { .. }, Self::Play { .. } | Self::Seek { .. })
+                | (Self::Seek { .. }, Self::Seek { .. })
+                | (Self::Loop { .. }, Self::Loop { .. })
+                | (Self::Tempo { .. }, Self::Tempo { .. })
+                | (Self::Meter { .. }, Self::Meter { .. })
+        )
+    }
 }
 
 /// The number of a command, given by [`Machine::command`](crate::Machine::command).
