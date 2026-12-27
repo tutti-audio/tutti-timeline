@@ -536,3 +536,17 @@ fn commands_of_a_forgotten_hold_come_back_at_the_next_advance() {
     assert_eq!(machine.finished()[0].result, applied);
     assert_eq!(beat_on(machine.transport(), 480_000), beat(0.0));
 }
+
+/// The second hold looks past a stop that cancels the forgotten play, and leaves the play held.
+#[test]
+fn a_second_hold_keeps_what_a_forgotten_one_held() {
+    let mut machine = machine();
+    give(&mut machine, play(At::NextBlock), 96_000);
+    std::mem::forget(machine.hold(frame(0)));
+    give(&mut machine, stop(StopMode::Stop, At::NextBlock), 100_000);
+    assert_eq!(state_on(machine.transport(), 98_000), PlayState::Stopped);
+    let _ = machine.hold(frame(200_000)).release(frame(200_000));
+    machine.advance(frame(200_000));
+    let past = machine.transport_at(frame(98_000)).unwrap();
+    assert_eq!(state_on(past, 98_000), PlayState::Stopped);
+}

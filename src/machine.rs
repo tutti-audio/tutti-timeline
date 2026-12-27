@@ -567,9 +567,9 @@ impl Machine {
     /// may have played it. A held command is on no snapshot, so no reader starts it. A command
     /// with no frame yet, such as a beat while stopped, is held too.
     ///
-    /// A `reached` before the last advance counts as the frame of that advance. `advance` applies
-    /// what is due on the frame it is given, so what is due on `reached` itself is held only if
-    /// you have advanced to an earlier frame.
+    /// What is due on `reached` itself is held, unless an [`advance`](Self::advance) has applied it
+    /// already: it applies what is due on the frame it is given. A `reached` before the last
+    /// advance counts as the frame of that advance.
     ///
     /// Use it when the first frame a command can take effect on is about to move on by an amount
     /// you do not yet know, as when the latency of an audio graph grows. Give readers
@@ -610,7 +610,8 @@ impl Machine {
         let ahead = self.ahead_to(reached);
         let mut is_any = false;
         for pending in &mut self.pending {
-            pending.is_held = ahead.pending.iter().any(|left| left.id == pending.id);
+            // One that a forgotten guard held stays held.
+            pending.is_held |= ahead.pending.iter().any(|left| left.id == pending.id);
             is_any |= pending.is_held;
         }
         if is_any {
