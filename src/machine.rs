@@ -57,7 +57,6 @@ pub struct Cancelled<'a> {
 #[derive(Clone, Copy, Debug)]
 struct Shown {
     id: CommandId,
-    frame: Frame,
     beat: Beat,
     locates: Locates,
 }
@@ -699,7 +698,7 @@ impl Machine {
                     changed = true;
                 }
                 if self.transport.locates() != locates {
-                    self.number(pending.id, now, locates);
+                    self.number(pending.id, locates);
                 }
             }
         }
@@ -707,11 +706,11 @@ impl Machine {
         changed
     }
 
-    /// Numbers the move that command `id` made on `frame`, where the count was `before`.
+    /// Numbers the move that command `id` just made, where the count was `before`.
     ///
     /// The count it was shown with stays, if it is shown for the same move and the counts still
     /// grow. If not, it takes a count that no snapshot has shown.
-    fn number(&mut self, id: CommandId, frame: Frame, before: Locates) {
+    fn number(&mut self, id: CommandId, before: Locates) {
         let beat = match self.transport.playback() {
             Playback::Stopped { beat } => beat,
             Playback::Playing { from, .. } => from,
@@ -719,18 +718,13 @@ impl Machine {
         let place = self.shown.iter().position(|shown| shown.id == id);
         let kept = place.map(|place| self.shown.swap_remove(place));
         let locates = kept
-            .filter(|shown| shown.frame == frame && shown.beat == beat)
+            .filter(|shown| shown.beat == beat)
             .map(|shown| shown.locates)
             .filter(|locates| locates.get() > before.get())
             .unwrap_or_else(|| Locates::new(self.highest.saturating_add(1)));
         self.highest = self.highest.max(locates.get());
         // There is one for each waiting command at most.
-        self.shown.push(Shown {
-            id,
-            frame,
-            beat,
-            locates,
-        });
+        self.shown.push(Shown { id, beat, locates });
         self.transport.number_locate(locates);
     }
 

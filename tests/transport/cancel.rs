@@ -217,8 +217,54 @@ fn the_count_of_a_cancelled_move_is_not_shown_again() {
     assert_eq!(moves(machine.transport()), [(9_000, 8.0, 2)]);
 }
 
+/// A clip prepares for a place in the song, not for a frame.
+#[test]
+fn a_move_whose_frame_changes_with_the_tempo_keeps_its_count() {
+    let mut machine = rolling();
+    machine
+        .command(seek(16.0, At::NextBar), frame(100))
+        .unwrap();
+    assert_eq!(moves(machine.transport()), [(96_000, 16.0, 1)]);
+    machine
+        .command(change(121.0, on(1_000)), frame(100))
+        .unwrap();
+    let [(on, beat, count)] = moves(machine.transport())[..] else {
+        panic!("one move");
+    };
+    assert!(on < 96_000, "{on}");
+    assert_eq!((beat, count), (16.0, 1));
+}
+
+/// The same command on the same frame, but to another beat, is another move.
+#[test]
+fn a_move_that_goes_to_another_beat_takes_a_new_count() {
+    let mut machine = Machine::new(stopped(tempo(120.0)));
+    let first = give(&mut machine, seek(4.0, on(1_000)));
+    give(&mut machine, Command::Play { at: on(2_000) });
+    let back = Command::Stop {
+        at: on(9_000),
+        mode: StopMode::ReturnToStart,
+    };
+    give(&mut machine, back);
+    assert_eq!(moves(machine.transport())[1], (9_000, 4.0, 2));
+    // Without the seek, playing starts on beat 0, and the stop goes back there.
+    let cancelled = machine.cancel_if(frame(0), |id, _| id == first);
+    assert_eq!(cancelled.commands.len(), 1);
+    assert_eq!(moves(machine.transport()), [(9_000, 0.0, 3)]);
+}
+
+#[test]
+fn a_machine_made_from_a_transport_that_has_moved_counts_on() {
+    let mut old = rolling();
+    give(&mut old, seek(8.0, on(100)));
+    old.advance(frame(100));
+    let mut machine = Machine::new(old.transport().clone());
+    machine.command(seek(16.0, on(9_000)), frame(200)).unwrap();
+    assert_eq!(moves(machine.transport()), [(9_000, 16.0, 2)]);
+}
+
 /// The next of a fixed series of numbers below `bound`.
-struct Numbers(u64);
+struct Numbers(u64, u32);
 
 impl Numbers {
     fn below(&mut self, bound: u64) -> u64 {
@@ -242,9 +288,14 @@ impl Numbers {
             0 => Command::Play { at },
             1 => Command::Stop {
                 at,
-                mode: [StopMode::Stop, StopMode::Pause][self.below(2) as usize],
+                mode: [StopMode::Stop, StopMode::Pause, StopMode::ReturnToStart]
+                    [self.below(3) as usize],
             },
-            2 => seek(self.below(16) as f64, at),
+            // A beat of its own, so that a move to it names its command.
+            2 => {
+                self.1 += 1;
+                seek(self.below(16) as f64 + f64::from(self.1) / 65_536.0, at)
+            }
             3 => Command::Loop {
                 // The last of these is shorter than a block at the faster tempos.
                 region: [None, Some(region(0.0, 4.0)), Some(region(1.0, 1.003))]
@@ -262,7 +313,7 @@ impl Numbers {
 
 #[test]
 fn check_and_command_agree() {
-    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15, 0);
     let mut refused = 0;
     for _ in 0..200 {
         let mut machine = rolling();
@@ -342,11 +393,11 @@ fn without_locates(transport: &Transport) -> Vec<String> {
 }
 
 /// After any cancels, the machine is as one that never got the cancelled commands, but for the
-/// counts of locates, and every frame before `from` reads as it did. No count is ever shown for
-/// two moves, and the counts only grow.
+/// counts of locates, and every frame before `from` reads as it did. One count is only ever
+/// shown for one beat, which for a seek is one command, and the queued counts only grow.
 #[test]
 fn a_cancelled_command_leaves_no_trace() {
-    let mut numbers = Numbers(0x2545_f491_4f6c_dd1d);
+    let mut numbers = Numbers(0x2545_f491_4f6c_dd1d, 0);
     let (mut gone, mut ended) = (0, 0);
     for case in 0..300 {
         let start = if case % 2 == 0 {
@@ -358,7 +409,7 @@ fn a_cancelled_command_leaves_no_trace() {
         let (mut steps, mut left_out) = (Vec::new(), Vec::new());
         let mut given: Vec<(CommandId, usize)> = Vec::new();
         let (mut now, mut from) = (0, 0);
-        let mut counted: HashMap<u64, (u64, f64)> = HashMap::new();
+        let mut counted: HashMap<u64, f64> = HashMap::new();
         for _ in 0..40 {
             match numbers.below(6) {
                 0 => {
@@ -409,11 +460,11 @@ fn a_cancelled_command_leaves_no_trace() {
                 "case {case}"
             );
             let mut last = machine.transport().locates().get();
-            for (on, beat, count) in moves(machine.transport()) {
+            for (_, beat, count) in moves(machine.transport()) {
                 assert!(count > last, "case {case}: {count} after {last}");
                 last = count;
-                let first = *counted.entry(count).or_insert((on, beat));
-                assert_eq!(first, (on, beat), "case {case}: count {count}");
+                let first = *counted.entry(count).or_insert(beat);
+                assert_eq!(first, beat, "case {case}: count {count}");
             }
             assert_eq!(machine.deadline(), other.deadline(), "case {case}");
             assert_eq!(machine.pending(), other.pending(), "case {case}");
