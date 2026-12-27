@@ -51,7 +51,10 @@ use tutti_units::{Beat, Frame, Samples};
 /// playback runs before its end, and one with no end goes on until a jump or a stop.
 ///
 /// A pass ends on the first of: the end of the range, a jump, or a stop. A range that ends where
-/// a loop does reaches its end on each wrap. A pass takes at least one frame.
+/// a loop does reaches its end on each wrap, whatever is queued for that frame. A pass takes at
+/// least one frame.
+///
+/// Frames that do not follow on from the last ones end a pass too, with [`PassEnd::Missed`].
 #[derive(Clone, Debug)]
 pub struct BeatRangeTracker {
     start: Option<Beat>,
@@ -152,6 +155,29 @@ impl BeatRangeTracker {
     }
 
     /// Makes the tracker as it was when it was created, with its range.
+    ///
+    /// # Examples
+    ///
+    /// Use one tracker for one recording after another:
+    ///
+    /// ```
+    /// use tutti_timeline::{BeatRangeTracker, Playback, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO };
+    /// let transport = transport.with_playback(playing)?;
+    /// let mut tracker = BeatRangeTracker::new(Beat::ZERO..).unwrap();
+    /// tracker.follow(&transport, Frame::ZERO..Frame::new(512));
+    /// assert!(tracker.is_inside());
+    ///
+    /// tracker.reset();
+    /// assert!(!tracker.is_inside());
+    /// # Ok::<(), tutti_timeline::NotFinite>(())
+    /// ```
     pub fn reset(&mut self) {
         *self = Self::outside(self.start, self.end);
     }
@@ -217,10 +243,6 @@ impl BeatRangeTracker {
         if !frames.is_empty() {
             let expected = self.next_frame.replace(frames.end);
             if let Some(expected) = expected.filter(|expected| *expected != frames.start) {
-                self.begins_on = None;
-                self.reached_on = None;
-                self.locates = None;
-                self.loop_region = None;
                 missed = self.is_inside().then_some(expected);
             }
         }
@@ -239,6 +261,28 @@ impl BeatRangeTracker {
     }
 
     /// Returns `true` from the [`Pass::Began`] of a pass to its [`Pass::Ended`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_timeline::{BeatRangeTracker, Playback, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// // A beat is 24 000 frames.
+    /// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO };
+    /// let transport = transport.with_playback(playing)?;
+    /// let mut tracker = BeatRangeTracker::new(Beat::new(1.0)..Beat::new(2.0)).unwrap();
+    ///
+    /// tracker.follow(&transport, Frame::ZERO..Frame::new(30_000));
+    /// assert!(tracker.is_inside());
+    /// tracker.follow(&transport, Frame::new(30_000)..Frame::new(60_000));
+    /// assert!(!tracker.is_inside());
+    /// # Ok::<(), tutti_timeline::NotFinite>(())
+    /// ```
     #[must_use]
     pub fn is_inside(&self) -> bool {
         self.ends_from.is_some()
@@ -391,6 +435,11 @@ impl Iterator for Passes<'_> {
                 // A change on this frame: the song got here under the transport before, which
                 // has said what was reached.
                 let changed = jump.filter(|jump| *jump == self.from);
+                // A loop that ends where the range does completes it on the frame it wraps, and
+                // what is queued for that frame does not take that back.
+                let region = transport.loop_region();
+                let wraps =
+                    region.map(LoopRegion::end) == self.tracker.end && has_jump(transport, until);
                 let reached = if self.is_reached {
                     Some(ends_from)
                 } else {
@@ -400,6 +449,7 @@ impl Iterator for Passes<'_> {
                     });
                     end.filter(|frame| Some(*frame) != changed)
                 };
+                let reached = reached.or((jump.is_none() && wraps).then_some(until));
                 match (reached, jump) {
                     (Some(reached), jump) if jump.is_none_or(|jump| reached <= jump) => {
                         self.tracker.reached_on = Some(reached);
@@ -409,8 +459,8 @@ impl Iterator for Passes<'_> {
                         // The end of a loop is never played: the wrap stands for it. What
                         // wraps is what was in force up to the frame.
                         let region = match changed {
-                            Some(_) => self.loop_before.or_else(|| transport.loop_region()),
-                            None => transport.loop_region(),
+                            Some(_) => self.loop_before,
+                            None => region,
                         };
                         let end = if self.moved == Some(jump) {
                             PassEnd::Moved

@@ -496,3 +496,60 @@ fn a_tracker_that_is_reset_starts_over() {
         .collect();
     assert_eq!(first, again);
 }
+
+/// How a loop recording normally ends: something is queued for the bar the loop wraps on.
+#[test]
+fn what_is_queued_for_the_frame_of_a_wrap_does_not_hide_a_completed_lap() {
+    let bar = At::NextBar;
+    let commands = [
+        Command::Stop {
+            at: bar,
+            mode: StopMode::Stop,
+        },
+        Command::Stop {
+            at: bar,
+            mode: StopMode::Pause,
+        },
+        Command::Seek {
+            to: beat(1.0),
+            at: bar,
+        },
+    ];
+    for command in commands {
+        let mut machine = Machine::new(looping(0.0, 0.0, 4.0));
+        let _ = machine.command(command.clone(), frame(1)).unwrap();
+        for block in [511, 4 * BEAT, 5 * BEAT] {
+            let passes = follow(beat(0.0)..beat(4.0), machine.transport(), 5 * BEAT, block);
+            assert_eq!(
+                passes[..2],
+                [began(0), ended(4 * BEAT, PassEnd::Reached)],
+                "{command:?} in blocks of {block}"
+            );
+        }
+    }
+}
+
+#[test]
+fn after_a_gap_a_seek_into_the_range_begins_no_pass() {
+    let mut machine = Machine::new(looping(0.0, 0.0, 4.0));
+    let _ = machine.command(seek(2.0, 60_000), Frame::ZERO).unwrap();
+    let mut tracker = BeatRangeTracker::new(beat(1.0)..beat(3.0)).unwrap();
+    let mut passes: Vec<_> = tracker
+        .follow(machine.transport(), Frame::ZERO..frame(30_000))
+        .collect();
+    passes.extend(tracker.follow(machine.transport(), frame(60_000)..frame(65_000)));
+    assert_eq!(passes, [began(BEAT), ended(30_000, PassEnd::Missed)]);
+}
+
+#[test]
+fn a_reset_forgets_that_there_was_a_pass() {
+    // The loop goes back to beat 2, past the start of the range.
+    let transport = looping(0.0, 2.0, 3.0);
+    let mut tracker = BeatRangeTracker::new(beat(1.0)..beat(8.0)).unwrap();
+    drop(tracker.follow(&transport, Frame::ZERO..frame(2 * BEAT)));
+    tracker.reset();
+    let passes: Vec<_> = tracker
+        .follow(&transport, frame(3 * BEAT)..frame(5 * BEAT))
+        .collect();
+    assert_eq!(passes, []);
+}
