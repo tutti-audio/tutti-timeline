@@ -278,6 +278,9 @@ pub struct Machine {
     late: u64,
     /// The number of the next command.
     next_id: CommandId,
+    /// The numbers of the last tempo and loop commands accepted.
+    latest_tempo: Option<CommandId>,
+    latest_loop: Option<CommandId>,
     /// The counts shown for the moves of waiting commands.
     shown: ArrayVec<Shown, CAPACITY>,
     /// The highest count of locates shown for any move.
@@ -326,6 +329,8 @@ impl Machine {
             play_start,
             late: 0,
             next_id: CommandId::FIRST,
+            latest_tempo: None,
+            latest_loop: None,
             shown: ArrayVec::new(),
             highest,
             finished: ArrayVec::new(),
@@ -390,6 +395,119 @@ impl Machine {
     #[must_use]
     pub fn pending(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Returns whether the command with the number `id` still waits.
+    ///
+    /// `id` is one that [`command`](Self::command) of this machine returned; another machine's
+    /// numbers mean nothing here. A refused command has no number.
+    ///
+    /// - A command that waits for its frame or beat waits, also after that frame was rendered,
+    ///   until [`advance`](Self::advance) applies it. From then on the answer is `false`.
+    /// - One that [`cancel_if`](Self::cancel_if) or
+    ///   [`cancel_undoing_if`](Self::cancel_undoing_if) took back does not wait, at once.
+    /// - A play that a waiting stop is going to cancel waits until the `advance` that applies the
+    ///   stop. It is then in [`finished`](Self::finished) as cancelled.
+    ///
+    /// It does not allocate, and looks at [`CAPACITY`](Self::CAPACITY) commands at most.
+    ///
+    /// # Examples
+    ///
+    /// A command waits until the machine is advanced to its frame:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let play = Command::Play { at: At::Frame(Frame::new(500)) };
+    /// let id = machine.command(play, Frame::ZERO)?.id;
+    /// assert!(machine.is_waiting(id));
+    /// machine.advance(Frame::new(500));
+    /// assert!(!machine.is_waiting(id));
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use]
+    pub fn is_waiting(&self, id: CommandId) -> bool {
+        self.pending.iter().any(|pending| pending.id == id)
+    }
+
+    /// Returns the number of the tempo command given last, or `None` if this machine was given
+    /// none.
+    ///
+    /// It is the last one that [`command`](Self::command) accepted, whatever became of it: it can
+    /// still wait, have been applied, or have been cancelled. A refused command does not change
+    /// the answer. A tempo that the machine started with is no command.
+    ///
+    /// Use it to tell whether a tempo command that still waits is the newest one. A newer one can
+    /// have been applied already, when the older one waits for a later beat.
+    /// [`is_waiting`](Self::is_waiting) tells which of the two this one is. It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let tempo = |bpm, at| Command::Tempo { map: TempoMap::constant(Bpm::new(bpm).unwrap()), at };
+    /// let later = machine.command(tempo(60.0, At::Frame(Frame::new(9_000))), Frame::ZERO)?.id;
+    /// let sooner = machine.command(tempo(90.0, At::NextBlock), Frame::ZERO)?.id;
+    /// machine.advance(Frame::ZERO);
+    ///
+    /// // The one that still waits was given before the one in force.
+    /// assert!(machine.is_waiting(later));
+    /// assert_eq!(machine.latest_tempo_command(), Some(sooner));
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use]
+    pub fn latest_tempo_command(&self) -> Option<CommandId> {
+        self.latest_tempo
+    }
+
+    /// Returns the number of the loop command given last, or `None` if this machine was given
+    /// none.
+    ///
+    /// It is the last one that [`command`](Self::command) accepted, whatever became of it: it can
+    /// still wait, have been applied, or have been cancelled. A refused command does not change
+    /// the answer. A loop that the machine started with is no command.
+    ///
+    /// Use it to tell whether a loop command that still waits is the newest one. A newer one can
+    /// have been applied already, when the older one waits for a later beat.
+    /// [`is_waiting`](Self::is_waiting) tells which of the two this one is. It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// assert_eq!(machine.latest_loop_command(), None);
+    /// let clear = Command::Loop { region: None, at: At::NextBlock };
+    /// let id = machine.command(clear, Frame::ZERO)?.id;
+    /// machine.advance(Frame::ZERO);
+    /// assert_eq!(machine.latest_loop_command(), Some(id));
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use]
+    pub fn latest_loop_command(&self) -> Option<CommandId> {
+        self.latest_loop
     }
 
     /// Returns whether [`command`](Self::command) would accept `command` now, if the queue has
@@ -767,6 +885,8 @@ impl Machine {
         }
         let from = from.max(self.clock);
         let id = self.next_id;
+        let is_tempo = matches!(command, Command::Tempo { .. });
+        let is_loop = matches!(command, Command::Loop { .. });
         self.pending
             .try_push(Pending {
                 id,
@@ -776,6 +896,12 @@ impl Machine {
             })
             .map_err(|full| CommandError::Full(full.element().command))?;
         self.next_id = id.next();
+        if is_tempo {
+            self.latest_tempo = Some(id);
+        }
+        if is_loop {
+            self.latest_loop = Some(id);
+        }
         let changed = self.restate();
         Ok(Queued {
             id,
@@ -1106,6 +1232,8 @@ impl Machine {
             play_start: self.play_start,
             late: self.late,
             next_id: self.next_id,
+            latest_tempo: self.latest_tempo,
+            latest_loop: self.latest_loop,
             shown: self.shown.clone(),
             highest: self.highest,
             finished: ArrayVec::new(),

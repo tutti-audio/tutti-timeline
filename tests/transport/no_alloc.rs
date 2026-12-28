@@ -57,6 +57,7 @@ fn no_query_allocates() {
                     .grid_position_of(length(0.25), target)
                     .map_or(0, |p| p.index.unsigned_abs());
                 acc += transport.jumps_between(at, to).total();
+                acc += u64::from(queued.plays_in(at..to));
                 acc += transport
                     .frames_per_beat_at(at)
                     .map_or(0, |f| f.get() as u64);

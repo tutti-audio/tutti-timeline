@@ -834,6 +834,49 @@ impl Transport {
         })
     }
 
+    /// Returns whether the song plays on any frame of `frames`, taking queued changes into
+    /// account.
+    ///
+    /// A queued change counts from its frame on. A command that was applied is part of the
+    /// snapshot. A command that was refused or cancelled is not in it, and neither is a play that a
+    /// stop cancels, nor a command that has no frame, such as a seek to a beat while stopped. An
+    /// empty range holds no frame, so the answer is `false`.
+    ///
+    /// Ask it about frames from the last one the [`Machine`](crate::Machine) has
+    /// [advanced](crate::Machine::advance) to. For earlier ones, use
+    /// [`Machine::spans`](crate::Machine::spans).
+    ///
+    /// It does not allocate, and looks at [`Machine::CAPACITY`](crate::Machine::CAPACITY) changes
+    /// at most.
+    ///
+    /// # Examples
+    ///
+    /// A play queued for frame 500:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// let play = Command::Play { at: At::Frame(Frame::new(500)) };
+    /// machine.command(play, Frame::ZERO)?;
+    /// let transport = machine.transport();
+    ///
+    /// assert!(!transport.plays_in(Frame::ZERO..Frame::new(500)));
+    /// assert!(transport.plays_in(Frame::ZERO..Frame::new(501)));
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use]
+    pub fn plays_in(&self, frames: Range<Frame>) -> bool {
+        self.spans(frames)
+            .any(|(_, transport)| matches!(transport.playback(), Playback::Playing { .. }))
+    }
+
     /// Replaces the count of locates after a move, which the machine numbers.
     pub(crate) fn number_locate(&mut self, locates: Locates) {
         self.locates = locates;
