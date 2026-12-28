@@ -476,6 +476,69 @@ fn a_tracker_agrees_with_a_walk_over_every_frame() {
     assert!(ends.iter().all(|count| *count > 20), "{ends:?}");
 }
 
+/// The frame told of a waiting command is the one `finished` reports when it comes, and a command
+/// that is told none does not take effect.
+#[test]
+fn the_frame_told_of_a_command_is_the_one_it_takes_effect_on() {
+    let (mut applied, mut moved, mut without) = (0, 0, 0);
+    for seed in 0..SONGS * 4 {
+        let mut random = Random::new(seed);
+        let mut machine = random.machine();
+        let mut now = 0;
+        let mut ids = Vec::new();
+        for _ in 0..1 + random.below(8) {
+            now += random.below(300);
+            machine.advance(Frame::new(now));
+            let queued = machine.command(random.command(now), Frame::new(now));
+            ids.extend(queued.map(|queued| queued.id));
+        }
+        // Some are held and let go later, which moves them.
+        if random.below(3) == 0 {
+            let before: Vec<_> = ids.iter().map(|id| machine.command_frame(*id)).collect();
+            let held = machine.hold(Frame::new(now));
+            held.release(Frame::new(now + random.below(900)));
+            moved += ids
+                .iter()
+                .zip(before)
+                .filter(|(id, frame)| machine.command_frame(**id) != *frame)
+                .count();
+        }
+        let told: Vec<_> = ids
+            .iter()
+            .filter(|id| machine.is_waiting(**id))
+            .map(|id| (*id, machine.command_frame(*id)))
+            .collect();
+        for id in &ids {
+            assert!(
+                machine.is_waiting(*id) || machine.command_frame(*id).is_none(),
+                "seed {seed}: {id:?} is done"
+            );
+        }
+
+        // Past every frame a command can have been given.
+        let mut reported = Vec::new();
+        while let Some(frame) = machine
+            .deadline()
+            .filter(|frame| frame.get() < now + 100_000)
+        {
+            machine.advance(frame);
+            reported.extend_from_slice(machine.finished());
+        }
+        for (id, told) in told {
+            let frame = reported.iter().find_map(|finished| match finished.result {
+                CommandResult::Applied { frame } if finished.id == id => Some(frame),
+                _ => None,
+            });
+            assert_eq!(told, frame, "seed {seed}: {id:?}");
+            applied += u64::from(frame.is_some());
+            without += u64::from(frame.is_none());
+        }
+    }
+    assert!(applied > 1_000, "{applied}");
+    assert!(moved > 50, "{moved}");
+    assert!(without > 50, "{without}");
+}
+
 /// Whatever is given or cancelled after an advance, what played before it stays.
 #[test]
 fn what_was_advanced_to_does_not_change() {
