@@ -115,7 +115,8 @@ pub struct Cancelled<'a> {
 /// Release at the first frame no reader has computed by then, plus the latency still in force.
 ///
 /// If this is leaked, as by [`mem::forget`](core::mem::forget), the commands stay held until the
-/// next [`Machine::advance`], which lets them go at its frame.
+/// next [`Machine::advance`], which lets them go at its frame. A command given meanwhile does not
+/// wait for them, so it can take effect before one of them.
 ///
 /// See [`Machine::hold`] for an example.
 #[derive(Debug)]
@@ -258,6 +259,9 @@ impl Refusal {
 /// A command at a beat waits while the transport is stopped, or while playback has not reached
 /// it. A beat that playback is already past, and will not return to, is late.
 ///
+/// No command takes effect before the frame that was given with one before it, so commands for the
+/// next block take effect in the order given: see *Order* under [`command`](Self::command).
+///
 /// Commands due on the same frame apply in the order you gave them. [`Command::Stop`] also
 /// cancels the plays given before it that are still waiting.
 ///
@@ -274,6 +278,9 @@ pub struct Machine {
     pending: ArrayVec<Pending, CAPACITY>,
     /// The frame of the last change, or of the last `advance` if that is later.
     clock: Frame,
+    /// No command is given an earlier frame than this one, which never goes back: the latest that
+    /// a command was given or let go with.
+    no_command_before: Frame,
     play_start: Beat,
     late: u64,
     /// The number of the next command.
@@ -326,6 +333,7 @@ impl Machine {
             transport,
             pending: ArrayVec::new(),
             clock,
+            no_command_before: clock,
             play_start,
             late: 0,
             next_id: CommandId::FIRST,
@@ -681,10 +689,10 @@ impl Machine {
     /// anyway applies first and cannot undo it, so it stays, with whatever `command` needs it
     /// for: a stop at a beat takes effect at once by way of a play that is due with it.
     ///
-    /// Nothing is cancelled unless `command` would take effect on the first frame it can, `from`
-    /// or the newest frame advanced to: one timed for later was timed with what waits in view.
-    /// Nor is anything if `command` would be refused. A full queue does not stop it, as
-    /// cancelling makes room.
+    /// Nothing is cancelled unless `command` would take effect on the first frame it can, which
+    /// is `from` or a later one that it gets by *Order* under [`command`](Self::command): one timed
+    /// for later was timed with what waits in view. Nor is anything if `command` would be refused.
+    /// A full queue does not stop it, as cancelling makes room.
     ///
     /// # Which commands undo which?
     ///
@@ -737,7 +745,7 @@ impl Machine {
                 transport: None,
             };
         }
-        let from = from.max(self.clock);
+        let from = self.earliest_frame(from);
         // What takes effect on `from` without the command does so before it, and cannot undo it.
         // It is also all the command can have been waiting for, as a beat does for a play.
         let after = self.ahead_to(Frame::new(from.get().saturating_add(1)));
@@ -817,7 +825,10 @@ impl Machine {
         for pending in &mut self.pending {
             if pending.is_held {
                 pending.is_held = false;
-                pending.from = from.map_or(pending.from, |from| pending.from.max(from));
+                if let Some(from) = from {
+                    pending.from = pending.from.max(from);
+                    self.no_command_before = self.no_command_before.max(pending.from);
+                }
                 is_any = true;
             }
         }
@@ -903,6 +914,24 @@ impl Machine {
     /// [the two frames](Self#the-two-frames). A `from` before the newest frame
     /// advanced to counts as that frame: what was before it does not change.
     ///
+    /// # Order
+    ///
+    /// Nor does a command take effect before the frame that was given with a command before it: an
+    /// earlier `from` counts as that one. So two commands for [`At::NextBlock`] take effect in the
+    /// order given, also when `from` goes down between them, as when the latency of an audio graph
+    /// drops. The frame of a command that was applied or cancelled still counts, and so does the
+    /// frame that a command was [let go](HeldCommands::release) at. That of a refused command does
+    /// not. [`cancel_if`](Self::cancel_if) asks only what readers have computed, so it takes
+    /// `from` as you give it.
+    ///
+    /// `from` is the earliest frame, not the one a command waits for: a seek at the next bar, or a
+    /// beat that the song never reaches, delays no stop for the next block.
+    ///
+    /// Code that corrects the song on its own, such as a follower of another device, is under the
+    /// same rule. Its command takes effect after the `from` it gives, if an earlier command was
+    /// given a later one. A position that it worked out for `from` is then behind by the
+    /// difference. [`command_frame`](Self::command_frame) returns the frame that applies.
+    ///
     /// # Loops and tempo
     ///
     /// A loop must be at least as long as the largest block at every tempo it could meet. So a new
@@ -953,7 +982,7 @@ impl Machine {
         if let Some(refusal) = self.refusal(&command) {
             return Err(refusal.into_error(command));
         }
-        let from = from.max(self.clock);
+        let from = self.earliest_frame(from);
         let id = self.next_id;
         let is_tempo = matches!(command, Command::Tempo { .. });
         let is_loop = matches!(command, Command::Loop { .. });
@@ -966,6 +995,7 @@ impl Machine {
             })
             .map_err(|full| CommandError::Full(full.element().command))?;
         self.next_id = id.next();
+        self.no_command_before = from;
         if is_tempo {
             self.latest_tempo = Some(id);
         }
@@ -1299,6 +1329,7 @@ impl Machine {
             transport,
             pending: self.pending.clone(),
             clock: self.clock,
+            no_command_before: self.no_command_before,
             play_start: self.play_start,
             late: self.late,
             next_id: self.next_id,
@@ -1344,6 +1375,11 @@ impl Machine {
         }
     }
 
+    /// Returns the earliest frame that a command given now with `from` can take effect on.
+    fn earliest_frame(&self, from: Frame) -> Frame {
+        from.max(self.clock).max(self.no_command_before)
+    }
+
     /// Returns a copy with all that takes effect before `from` applied.
     fn ahead_to(&self, from: Frame) -> Self {
         let mut ahead = self.look_ahead();
@@ -1359,7 +1395,7 @@ impl Machine {
         if self.refusal(command).is_some() {
             return false;
         }
-        let from = from.max(self.clock);
+        let from = self.earliest_frame(from);
         let new = Pending {
             id: self.next_id,
             command: command.clone(),
