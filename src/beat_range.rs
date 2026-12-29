@@ -51,8 +51,11 @@ use tutti_units::{Beat, Frame, Samples};
 /// playback runs before its end, and one with no end goes on until a jump or a stop.
 ///
 /// A pass ends on the first of: the end of the range, a jump, or a stop. A range that ends where
-/// a loop does reaches its end on each wrap, whatever is queued for that frame. A pass takes at
-/// least one frame.
+/// a loop does reaches its end on each wrap, whatever is queued for that frame. So does one that
+/// ends less than a frame before the loop. A pass takes at least one frame.
+///
+/// A start less than a frame before the end of a loop is not reached there: the song goes back
+/// before any frame of the range is heard.
 ///
 /// Frames that do not follow on from the last ones end a pass too, with [`PassEnd::Missed`].
 #[derive(Clone, Debug)]
@@ -510,6 +513,8 @@ impl Beats {
     ///   ([`Marked::Start`]). If that one jumps, it says for itself where the song is.
     /// - The frame that reached the end begins no pass unless the song jumps there
     ///   ([`Marked::End`]).
+    /// - Playing can get to the start beat on the frame of a wrap, in the last frame of the loop.
+    ///   The song is not there but at the start of the loop, so no pass begins.
     /// - A pass takes one frame at least, though its end is reached on its first
     ///   (`is_reached`). Playing can get to the end on the frame of a wrap: that ends the lap
     ///   before, and the one that lands in the range goes on to the end of its own.
@@ -637,8 +642,14 @@ impl Beats {
             let frame = transport.next_frame_at(start, from);
             frame.filter(|frame| *frame <= after)
         };
+        // Playing came to the start in the last frame of a loop, and the song jumped before that
+        // frame was heard: from there it is a whole lap to the start.
+        let is_jumped_over = is_jumped_to
+            && transport.frames_between(transport.position_at(first).beat, start) >= 1.0;
         match reach(first) {
-            Some(frame) if !may_begin(frame) => reach(frame + Samples::new(1)),
+            Some(frame) if !may_begin(frame) || (frame == first && is_jumped_over) => {
+                reach(frame + Samples::new(1))
+            }
             frame => frame,
         }
     }

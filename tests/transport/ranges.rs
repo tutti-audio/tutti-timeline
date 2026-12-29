@@ -570,19 +570,12 @@ fn an_end_in_the_last_frame_of_a_loop_does_not_end_the_next_lap() {
     assert_passes(beat(0.0)..beat(1.000_005), &song, 60_000, &laps);
 }
 
-/// The whole range is in the last frame of the loop, so playing gets to its start on the frame of
-/// each wrap and next at the end of that same lap.
+/// The range starts 0.2 frames before the loop ends, so each wrap comes before a frame of it. A
+/// lap from beat 0 is no pass through a range that starts after beat 1.
 #[test]
-fn a_range_in_the_last_frame_of_a_loop_is_a_pass_on_each_wrap() {
-    assert_passes(
-        beat(1.000_002)..beat(1.000_005),
-        &looping(0.0, 0.0, 1.000_01),
-        60_000,
-        &[
-            began(24_001),
-            ended(24_002, PassEnd::Reached),
-            began(48_001),
-            ended(48_002, PassEnd::Reached),
-        ],
-    );
+fn a_start_in_the_last_frame_of_a_loop_is_never_reached() {
+    let song = looping(0.0, 0.0, 1.000_01);
+    assert_passes(beat(1.000_002)..beat(5.0), &song, 60_000, &[]);
+    assert_passes(beat(1.000_002)..beat(1.000_005), &song, 60_000, &[]);
+    assert_passes(beat(1.000_002).., &song, 60_000, &[]);
 }

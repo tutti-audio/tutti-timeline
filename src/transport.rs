@@ -1529,6 +1529,11 @@ impl Transport {
         }
     }
 
+    /// The frames it takes to play from beat `from` to beat `to` with no jump, with their fraction.
+    pub(crate) fn frames_between(&self, from: Beat, to: Beat) -> f64 {
+        self.frames(&mut self.tempo.view(self.rate), from, to)
+    }
+
     /// The frames from beat `from` to beat `to`, with their fraction.
     fn frames(&self, view: &mut TempoView<'_>, from: Beat, to: Beat) -> f64 {
         (view.seconds_at(to).get() - view.seconds_at(from).get()) * self.rate.get()

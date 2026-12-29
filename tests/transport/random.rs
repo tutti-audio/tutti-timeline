@@ -370,7 +370,10 @@ fn walk(
                 None => is_new && is_before_end,
                 Some(start) => {
                     let lap = has_begun && is_jump && !is_moved && at >= start && is_before_end;
-                    (is_new && !is_jump && got_to(start)) || (is_new && reaches(now, start)) || lap
+                    // Playing got to it before the jump, and the jump went elsewhere.
+                    let is_over = is_jump && frames_to(now, frame, start) >= 1.0;
+                    let is_there = reaches(now, start) && !is_over;
+                    (is_new && !is_jump && got_to(start)) || (is_new && is_there) || lap
                 }
             };
             if begins {
@@ -406,6 +409,14 @@ fn is_at_once(
         })
 }
 
+/// The frames, at the 1 kHz of these machines, that the song needs from `frame` to `beat` if it does
+/// not jump.
+fn frames_to(song: &Transport, frame: Frame, beat: Beat) -> f64 {
+    let map = song.tempo_map();
+    let here = map.seconds_at(song.position_at(frame).beat);
+    (map.seconds_at(beat).get() - here.get()) * 1_000.0
+}
+
 /// Whether `left`, going on to `frame`, wraps there in a loop that ends on `end`.
 fn wraps_at_end(left: &Transport, frame: Frame, end: Beat) -> bool {
     let next = Frame::new(frame.get() + 1);
@@ -427,13 +438,19 @@ fn a_tracker_agrees_with_a_walk_over_every_frame() {
         }
         machine.advance(Frame::new(FRAMES));
 
-        let start = (random.below(5) > 0).then(|| random.beat());
+        // Now and then less than a frame before a beat that loops end on.
+        let bound = |random: &mut Random| {
+            let before = random.pick(&[0.0, 0.0, 0.000_01, 0.000_5]);
+            (random.beat() - before).max(0.0)
+        };
+        let start = (random.below(5) > 0).then(|| bound(&mut random));
         let width = match random.below(3) {
             // Shorter than a frame, or about one.
             0 => random.pick(&[0.000_01, 0.001, 0.002, 0.003]),
             _ => random.pick(&[0.25, 0.5, 1.0, 2.0, 4.0]),
         };
-        let end = (random.below(5) > 0).then(|| start.unwrap_or_else(|| random.beat()) + width);
+        let end =
+            (random.below(5) > 0).then(|| start.unwrap_or_else(|| bound(&mut random)) + width);
         let (start, end) = (start.map(beat), end.map(beat));
         let bounds = (
             start.map_or(core::ops::Bound::Unbounded, core::ops::Bound::Included),
@@ -459,13 +476,23 @@ fn a_tracker_agrees_with_a_walk_over_every_frame() {
             }
             from = to;
         }
-        // What ends on the frame after the last can be given with them.
+        // What ends on the frame after the last can be given with them, and the walk stops before.
+        let last = followed.last().map_or(0, |span| span.end);
         passes.retain(|pass| match *pass {
-            Pass::Began { frame } | Pass::Ended { frame, .. } => frame.get() < FRAMES,
+            Pass::Began { frame } | Pass::Ended { frame, .. } => frame.get() < last,
         });
         for pass in &passes {
-            if let Pass::Ended { end, .. } = pass {
-                ends[*end as usize] += 1;
+            match *pass {
+                Pass::Ended { end, .. } => ends[end as usize] += 1,
+                // Whatever the walk says, the song is in the range by the end of the first frame.
+                Pass::Began { frame } => {
+                    let song = machine.transport_at(frame).unwrap();
+                    let ahead = start.map(|start| frames_to(song, frame, start));
+                    assert!(
+                        ahead.is_none_or(|ahead| ahead < 1.0),
+                        "seed {seed}: a pass begins {ahead:?} frames before its start"
+                    );
+                }
             }
         }
         assert_eq!(
