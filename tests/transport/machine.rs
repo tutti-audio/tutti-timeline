@@ -520,9 +520,9 @@ fn what_waits_between_the_cut_and_what_was_rendered_since_is_postponed() {
     // Two blocks of 512 more, past the frame of the play.
     let rendered = frame(1_536);
     assert!(!cut.plays_in(computed..rendered));
-    assert!(machine.postpone(computed, frame(2_000)).is_some());
-    assert_eq!(state_on(machine.transport(), 1_999), PlayState::Stopped);
-    assert_eq!(state_on(machine.transport(), 2_000), PlayState::Playing);
+    let whole = machine.postpone(computed, frame(2_000));
+    assert_eq!(state_on(whole, 1_999), PlayState::Stopped);
+    assert_eq!(state_on(whole, 2_000), PlayState::Playing);
 }
 
 /// Letting what waits go no later than where it is leaves it there.
@@ -535,14 +535,18 @@ fn nothing_is_postponed_to_an_earlier_frame() {
     assert_eq!(state_on(machine.transport(), 600), PlayState::Playing);
 }
 
+/// The play is due after the frame everything moves behind, so the machine's own snapshot stays as
+/// it was. The readers have the one that is cut off before the play, so they need it all the same.
 #[test]
-fn postpone_gives_the_snapshot_only_when_it_changed() {
+fn postpone_gives_the_play_back_though_nothing_moves() {
     let mut machine = machine();
-    assert!(machine.postpone(frame(0), frame(600)).is_none());
-    give(&mut machine, play(At::NextBlock), 600);
-    let postponed = machine.postpone(frame(0), frame(900)).cloned();
-    assert_eq!(postponed.as_ref(), Some(machine.transport()));
-    assert!(machine.postpone(frame(0), frame(900)).is_none());
+    give(&mut machine, play(At::Frame(frame(10_000))), 0);
+    let before = machine.transport().clone();
+    let cut = before.until(frame(512));
+    assert_eq!(state_on(&cut, 10_000), PlayState::Stopped);
+    let whole = machine.postpone(frame(512), frame(2_000));
+    assert_eq!(state_on(whole, 10_000), PlayState::Playing);
+    assert_eq!(whole, &before);
 }
 
 /// Also with nothing waiting: a command given after overtakes none.

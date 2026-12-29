@@ -773,15 +773,19 @@ impl Machine {
     /// does not move, whether [`advance`](Self::advance) has passed it or not: a reader may have
     /// played it. A command given from now on takes effect no earlier than `to` either.
     ///
-    /// Returns the new snapshot to hand to your readers, or `None` if it did not change.
+    /// Returns the snapshot to hand to your readers. Hand it to them also if nothing moved: the
+    /// one they have is cut off, and lacks what waits.
     ///
-    /// # The frame the snapshot was cut at
+    /// # The two frames
     ///
     /// `computed` is the very frame you gave [`Transport::until`] for the snapshot your readers
     /// have while you make your change, not one you read later. They may render on past it
     /// meanwhile, on a snapshot that has nothing from `computed` on: what waits there was played
     /// by nobody and has to move. A `computed` before the newest frame advanced to counts as that
     /// frame. Do not advance the machine between the two calls.
+    ///
+    /// `to` is a frame that no reader has rendered by the time it gets the snapshot returned, and
+    /// so never before `computed`. With a `to` before `computed` nothing moves.
     ///
     /// # Examples
     ///
@@ -809,12 +813,12 @@ impl Machine {
     /// // Your readers render the blocks from 512 to 1024 on `cut`: the song is stopped there.
     /// assert_eq!(state(&cut, 1_023), PlayState::Stopped);
     ///
-    /// assert!(machine.postpone(computed, Frame::new(2_000)).is_some()); // hand it to them
-    /// assert_eq!(state(machine.transport(), 1_999), PlayState::Stopped);
-    /// assert_eq!(state(machine.transport(), 2_000), PlayState::Playing);
+    /// let whole = machine.postpone(computed, Frame::new(2_000)); // hand it to them
+    /// assert_eq!(state(whole, 1_999), PlayState::Stopped);
+    /// assert_eq!(state(whole, 2_000), PlayState::Playing);
     /// # Ok::<(), tutti_timeline::CommandError>(())
     /// ```
-    pub fn postpone(&mut self, computed: Frame, to: Frame) -> Option<&Transport> {
+    pub fn postpone(&mut self, computed: Frame, to: Frame) -> &Transport {
         let computed = computed.max(self.open);
         self.floor = self.floor.max(to);
         let steps = &self.steps;
@@ -826,7 +830,8 @@ impl Machine {
                 waiting.earliest = waiting.earliest.max(to);
             }
         }
-        self.replan().then_some(&self.transport)
+        self.replan();
+        &self.transport
     }
 
     /// Returns how many applied commands were late, since the machine was made.

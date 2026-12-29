@@ -125,11 +125,9 @@ fn after_every_call_the_reads_are_those_of_a_plan_made_from_nothing() {
                 3 => {
                     let computed = now + random.below(600);
                     let to = computed + random.below(600);
-                    moved += u32::from(
-                        machine
-                            .postpone(Frame::new(computed), Frame::new(to))
-                            .is_some(),
-                    );
+                    let before = machine.transport().clone();
+                    let after = machine.postpone(Frame::new(computed), Frame::new(to));
+                    moved += u32::from(*after != before);
                 }
                 4 => machine.set_history_length(Samples::new(random.below(2) as usize * 2_000)),
                 _ => {
@@ -148,4 +146,31 @@ fn after_every_call_the_reads_are_those_of_a_plan_made_from_nothing() {
         }
     }
     assert!(planned > 10_000 && moved > 500, "{planned} {moved}");
+}
+
+/// The beat that a waiting stop goes back to is another with each play before it, and so is the id
+/// of the move. However long the stop waits, no more of them are kept than commands can wait.
+#[test]
+fn a_command_that_waits_keeps_a_bounded_number_of_moves() {
+    let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    let rate = SampleRate::new(1_000.0).unwrap();
+    let transport = Transport::new(tempo, MeterMap::default(), rate, Samples::new(64));
+    let mut machine = Machine::new(transport);
+    let mut give = |command, now| {
+        machine.command(command, Frame::new(now)).unwrap();
+        machine.advance(Frame::new(now));
+        machine.moves.given.len()
+    };
+    let at = At::Frame(Frame::new(1_000_000));
+    let mode = StopMode::ReturnToStart;
+    give(Command::Stop { at, mode }, 0);
+    let (at, mode) = (At::NextBlock, StopMode::Pause);
+    for round in 1..=100 {
+        let to = Beat::new(round as f64);
+        give(Command::Seek { to, at }, round * 30);
+        let kept = give(Command::Play { at }, round * 30 + 10);
+        // Beat 0, where the song starts, and one for each play.
+        assert_eq!(kept, Machine::CAPACITY.min(1 + round as usize));
+        give(Command::Stop { at, mode }, round * 30 + 20);
+    }
 }

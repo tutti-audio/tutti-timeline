@@ -1,5 +1,6 @@
 //! The song, and the one plan of what the waiting commands do to it.
 
+use super::CAPACITY;
 use crate::at::At;
 use crate::command::{Command, CommandId, CommandResult, StopMode};
 use crate::transport::{Change, LocateId, Playback, Transport};
@@ -46,9 +47,13 @@ struct Due {
 }
 
 /// The ids of the moves of waiting commands: one for each command and beat it goes to.
+///
+/// A command given can send one that waits to another beat, and taking it back sends that one to
+/// the old beat again, under the old id. So the beats of a command are kept, the newest used last,
+/// but no more than commands can wait: that many is as far as taking back can go.
 #[derive(Clone, Debug)]
 pub(super) struct Moves {
-    given: Vec<(CommandId, Beat, LocateId)>,
+    pub(super) given: Vec<(CommandId, Beat, LocateId)>,
     /// The id given last.
     last: LocateId,
 }
@@ -64,13 +69,23 @@ impl Moves {
 
     /// Returns the id of the move that `command` makes to `beat`.
     fn id(&mut self, command: CommandId, beat: Beat) -> LocateId {
-        let known = self.given.iter().find(|m| m.0 == command && m.1 == beat);
-        if let Some(&(.., id)) = known {
-            return id;
-        }
-        self.last = self.last.next();
-        self.given.push((command, beat, self.last));
-        self.last
+        let known = self
+            .given
+            .iter()
+            .position(|m| m.0 == command && m.1 == beat);
+        let entry = if let Some(index) = known {
+            self.given.remove(index)
+        } else {
+            if self.given.iter().filter(|m| m.0 == command).count() == CAPACITY
+                && let Some(oldest) = self.given.iter().position(|m| m.0 == command)
+            {
+                self.given.remove(oldest);
+            }
+            self.last = self.last.next();
+            (command, beat, self.last)
+        };
+        self.given.push(entry);
+        entry.2
     }
 
     /// Forgets the moves of the commands that no longer wait. Their ids are not given again.

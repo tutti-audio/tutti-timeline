@@ -129,7 +129,7 @@ fn the_order_stays_after_an_advance() {
 fn a_command_given_after_a_postpone_comes_no_earlier() {
     let mut machine = rolling();
     let stop = give(&mut machine, pause(At::NextBlock), 1_000);
-    assert!(machine.postpone(frame(1_000), frame(6_000)).is_some());
+    machine.postpone(frame(1_000), frame(6_000));
     let start = give(&mut machine, play(At::NextBlock), 2_000);
     assert_eq!(machine.command_frame(stop), Some(frame(6_000)));
     assert_eq!(machine.command_frame(start), Some(frame(6_000)));
