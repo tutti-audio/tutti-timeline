@@ -112,7 +112,8 @@ impl Jumps {
 /// and goes to the same beat: however the queue changes round it, as its frame moves, and once it
 /// is applied. A move to another beat, as a stop that [returns](crate::StopMode::ReturnToStart)
 /// can make while it waits, has another id. No id is used for two moves of a machine, a cancelled
-/// command's included. A new `Machine` made from a transport numbers on from the id in it.
+/// command's included. A new `Machine` made from a transport numbers on from the id in it, so it can
+/// use an id that the machine before it also gave. Compare ids of one machine only.
 ///
 /// # Examples
 ///
