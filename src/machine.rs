@@ -437,6 +437,76 @@ impl Machine {
         self.pending.iter().any(|pending| pending.id == id)
     }
 
+    /// Returns the frame the waiting command with the number `id` takes effect on if nothing else
+    /// is given, taken back or held.
+    ///
+    /// It is the frame that [`finished`](Self::finished) will then report. It takes the commands
+    /// that come before this one into account, so it is also right for one timed at a beat that a
+    /// tempo change or a seek waits in front of.
+    ///
+    /// Returns `None` if
+    ///
+    /// - the command no longer [waits](Self::is_waiting): it was applied or cancelled, or `id` is
+    ///   the number of none;
+    /// - a waiting stop is going to cancel it;
+    /// - nothing that waits brings it to a frame: it waits for a beat in a stopped song, or for a
+    ///   beat, bar or grid line that a loop keeps the song from reaching.
+    ///
+    /// Ask again after [`command`](Self::command), [`hold`](Self::hold),
+    /// [`cancel_if`](Self::cancel_if) and the other calls that change what waits: each can move
+    /// the frame. That of a command timed at a beat, bar or grid line moves with the tempo, the
+    /// meter, the loop and the position of the song.
+    ///
+    /// It works through the waiting commands on a copy of the machine that leaves its history
+    /// behind. The copy may allocate, so call it from an ordinary thread.
+    ///
+    /// # Examples
+    ///
+    /// A command for beat 2 comes sooner once a faster tempo waits in front of it:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Playback, Transport};
+    /// use tutti_units::{Beat, Frame};
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    /// let playing = Playback::Playing { since: Frame::ZERO, from: Beat::ZERO };
+    /// let mut machine = Machine::new(transport.with_playback(playing)?);
+    ///
+    /// let seek = Command::Seek { to: Beat::ZERO, at: At::Beat(Beat::new(2.0)) };
+    /// let id = machine.command(seek, Frame::ZERO)?.id;
+    /// // At 120 beats a minute, beat 2 is one second on.
+    /// assert_eq!(machine.command_frame(id), Some(Frame::new(48_000)));
+    ///
+    /// let map = TempoMap::constant(Bpm::new(240.0).unwrap());
+    /// machine.command(Command::Tempo { map, at: At::NextBlock }, Frame::ZERO)?;
+    /// assert_eq!(machine.command_frame(id), Some(Frame::new(24_000)));
+    ///
+    /// machine.advance(Frame::new(24_000));
+    /// assert_eq!(machine.command_frame(id), None);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn command_frame(&self, id: CommandId) -> Option<Frame> {
+        if !self.is_waiting(id) {
+            return None;
+        }
+        let mut ahead = self.look_ahead();
+        while ahead.is_waiting(id) {
+            let frame = ahead.deadline()?;
+            ahead.step(frame);
+        }
+        ahead
+            .finished
+            .iter()
+            .find_map(|finished| match finished.result {
+                CommandResult::Applied { frame } if finished.id == id => Some(frame),
+                _ => None,
+            })
+    }
+
     /// Returns the number of the tempo command given last, or `None` if this machine was given
     /// none.
     ///
