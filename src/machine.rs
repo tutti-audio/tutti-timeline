@@ -449,8 +449,8 @@ impl Machine {
     /// - the command no longer [waits](Self::is_waiting): it was applied or cancelled, or `id` is
     ///   the number of none;
     /// - a waiting stop is going to cancel it;
-    /// - nothing that waits brings it to a frame: it waits for a beat in a stopped song, or for
-    ///   one that a loop keeps the song from reaching.
+    /// - nothing that waits brings it to a frame: it waits for a beat in a stopped song, or for a
+    ///   beat, bar or grid line that a loop keeps the song from reaching.
     ///
     /// Ask again after [`command`](Self::command), [`hold`](Self::hold),
     /// [`cancel_if`](Self::cancel_if) and the other calls that change what waits: each can move
