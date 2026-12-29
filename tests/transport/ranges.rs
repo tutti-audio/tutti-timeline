@@ -609,6 +609,24 @@ fn a_landing_a_rounding_step_after_the_start_is_on_it() {
     );
 }
 
+/// A lap that lands a rounding step before the start of the range has the whole range before it,
+/// though the wrap itself comes from its end.
+#[test]
+fn a_landing_a_rounding_step_before_the_start_has_the_end_to_come() {
+    let lap = 4 * BEAT;
+    let laps = [
+        began(3 * BEAT),
+        ended(3 * BEAT + lap, PassEnd::Reached),
+        began(3 * BEAT + lap),
+    ];
+    assert_passes(
+        beat(4.0_f64.next_up())..beat(8.0),
+        &looping(5.0, 4.0, 8.0_f64.next_up()),
+        3 * BEAT + lap + 10,
+        &laps,
+    );
+}
+
 /// Two frames after the start, the song has passed it.
 #[test]
 fn a_landing_past_the_start_begins_no_first_pass() {

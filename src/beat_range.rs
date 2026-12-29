@@ -46,9 +46,10 @@ use tutti_units::{Beat, Frame, Samples};
 /// # When does a pass begin and end?
 ///
 /// The first pass begins on the frame playback reaches the start of the range: by playing up to
-/// it, or by a play, a seek or a loop wrap that lands on it or less than a frame after it. After that, each lap of a loop that lands
-/// inside the range begins another, even past the start. A range with no start begins as soon as
-/// playback runs before its end, and one with no end goes on until a jump or a stop.
+/// it, or by a play, a seek or a loop wrap that lands on it or less than a frame after it. After
+/// that, each lap of a loop that lands inside the range begins another, even past the start. A
+/// range with no start begins as soon as playback runs before its end, and one with no end goes on
+/// until a jump or a stop.
 ///
 /// A pass ends on the first of: the end of the range, a jump, or a stop. A range that ends where
 /// a loop does reaches its end on each wrap, whatever is queued for that frame. So does one that
@@ -589,9 +590,11 @@ impl Beats {
         };
         let beat = stretch.transport.position_at(frame).beat;
         let is_jumped_to = frame == stretch.frames.start && stretch.is_jumped_to();
-        // A jump that lands in the range has the end before it: what got to the end on this frame
-        // was playing before the jump.
-        if is_jumped_to && beat < end && self.start.is_none_or(|start| beat >= start) {
+        // A jump that lands in the range, or less than a frame before it, has the end before it:
+        // what got to the end on this frame was playing before the jump.
+        let transport = stretch.transport;
+        let is_start_near = |start| beat >= start || transport.frames_between(beat, start) < 1.0;
+        if is_jumped_to && beat < end && self.start.is_none_or(is_start_near) {
             return false;
         }
         beat >= end || stretch.transport.next_frame_at(end, frame) == Some(frame)
@@ -666,6 +669,8 @@ impl Beats {
         {
             return Some(first);
         }
+        // Reached means less than one frame behind the song, at the tempo of this stretch. So a
+        // tempo many times faster can count a start that the song passed just before the change.
         let reach = |from| {
             let frame = transport.next_frame_at(start, from);
             frame.filter(|frame| *frame <= after)
