@@ -305,7 +305,7 @@ fn walk(
                 let is_reached = end.is_some_and(|end| {
                     left.next_frame_at(end, gap) == Some(gap) || wraps_at_end(left, gap, end)
                 });
-                let why = if is_reached || is_at_once(machine, began, gap, end) {
+                let why = if is_reached || is_at_once(machine, began, gap, start, end) {
                     PassEnd::Reached
                 } else {
                     PassEnd::Missed
@@ -331,7 +331,7 @@ fn walk(
         if let Some(began) = inside
             && frame > began
         {
-            let at_once = is_at_once(machine, began, frame, end);
+            let at_once = is_at_once(machine, began, frame, start, end);
             let completes = |end| {
                 got_to(end)
                     || is_at(end)
@@ -386,16 +386,23 @@ fn walk(
     passes
 }
 
-/// Whether a pass that began on `began` ends on `frame` for having had its end at once.
-fn is_at_once(machine: &Machine, began: Frame, frame: Frame, end: Option<Beat>) -> bool {
-    frame.get() == began.get() + 1
+/// Whether a pass that began on `began` ends on `frame` for having had its end at once. A jump that
+/// lands in the range has the end still to come, though playing got to it on that frame.
+fn is_at_once(
+    machine: &Machine,
+    began: Frame,
+    frame: Frame,
+    start: Option<Beat>,
+    end: Option<Beat>,
+) -> bool {
+    let next = Frame::new(began.get() + 1);
+    let now = machine.transport_at(began).unwrap();
+    let at = now.position_at(began).beat;
+    frame == next
         && end.is_some_and(|end| {
-            machine.position_at(began).unwrap().beat >= end
-                || machine
-                    .transport_at(began)
-                    .unwrap()
-                    .next_frame_at(end, began)
-                    == Some(began)
+            let is_in = at < end && start.is_none_or(|start| at >= start);
+            let lands_in = is_in && now.jumps_between(began, next).total() > 0;
+            !lands_in && (at >= end || now.next_frame_at(end, began) == Some(began))
         })
 }
 

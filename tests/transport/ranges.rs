@@ -553,3 +553,36 @@ fn a_reset_forgets_that_there_was_a_pass() {
         .collect();
     assert_eq!(passes, []);
 }
+
+/// The loop is 24000.24 frames and the range ends 0.12 frames before it does, so playing gets to the
+/// end on the frame of the wrap, where the next lap is already in the range.
+#[test]
+fn an_end_in_the_last_frame_of_a_loop_does_not_end_the_next_lap() {
+    let laps = [
+        began(0),
+        ended(24_001, PassEnd::Reached),
+        began(24_001),
+        ended(48_001, PassEnd::Reached),
+        began(48_001),
+    ];
+    let song = looping(0.0, 0.0, 1.000_01);
+    assert_passes(..beat(1.000_005), &song, 60_000, &laps);
+    assert_passes(beat(0.0)..beat(1.000_005), &song, 60_000, &laps);
+}
+
+/// The whole range is in the last frame of the loop, so playing gets to its start on the frame of
+/// each wrap and next at the end of that same lap.
+#[test]
+fn a_range_in_the_last_frame_of_a_loop_is_a_pass_on_each_wrap() {
+    assert_passes(
+        beat(1.000_002)..beat(1.000_005),
+        &looping(0.0, 0.0, 1.000_01),
+        60_000,
+        &[
+            began(24_001),
+            ended(24_002, PassEnd::Reached),
+            began(48_001),
+            ended(48_002, PassEnd::Reached),
+        ],
+    );
+}

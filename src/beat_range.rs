@@ -325,6 +325,11 @@ struct Stretch<'a> {
 }
 
 impl Stretch<'_> {
+    /// Whether the song jumps onto the first frame.
+    fn is_jumped_to(&self) -> bool {
+        matches!(self.begins, Begins::Wrapped { .. } | Begins::Moved)
+    }
+
     /// What is left of these frames from `frame` on, which playing comes to without a jump.
     fn playing_on_from(self, frame: Frame) -> Self {
         Self {
@@ -506,7 +511,8 @@ impl Beats {
     /// - The frame that reached the end begins no pass unless the song jumps there
     ///   ([`Marked::End`]).
     /// - A pass takes one frame at least, though its end is reached on its first
-    ///   (`is_reached`).
+    ///   (`is_reached`). Playing can get to the end on the frame of a wrap: that ends the lap
+    ///   before, and the one that lands in the range goes on to the end of its own.
     fn follow<'a>(
         self,
         state: State,
@@ -556,10 +562,7 @@ impl Beats {
             (State::Outside { has_begun, marked }, _) => {
                 match self.find_start(has_begun, marked, &stretch) {
                     Some(frame) if frame < after => {
-                        let is_reached = self.end.is_some_and(|end| {
-                            stretch.transport.position_at(frame).beat >= end
-                                || stretch.transport.next_frame_at(end, frame) == Some(frame)
-                        });
+                        let is_reached = self.is_end_reached_on(frame, &stretch);
                         let left = stretch.playing_on_from(frame + Samples::new(1));
                         let state = State::Inside { is_reached };
                         (state, Some(Pass::Began { frame }), Some(left))
@@ -571,6 +574,21 @@ impl Beats {
                 }
             }
         }
+    }
+
+    /// Whether a pass that begins on `frame` of `stretch` has reached the end on it.
+    fn is_end_reached_on(self, frame: Frame, stretch: &Stretch<'_>) -> bool {
+        let Some(end) = self.end else {
+            return false;
+        };
+        let beat = stretch.transport.position_at(frame).beat;
+        let is_jumped_to = frame == stretch.frames.start && stretch.is_jumped_to();
+        // A jump that lands in the range has the end before it: what got to the end on this frame
+        // was playing before the jump.
+        if is_jumped_to && beat < end && self.start.is_none_or(|start| beat >= start) {
+            return false;
+        }
+        beat >= end || stretch.transport.next_frame_at(end, frame) == Some(frame)
     }
 
     /// The frame of `stretch`, or the one after it, on which a pass that is inside reaches the
@@ -593,7 +611,7 @@ impl Beats {
             return None;
         };
         let (first, after) = (stretch.frames.start, stretch.frames.end);
-        let is_jumped_to = !matches!(stretch.begins, Begins::PlayingOn);
+        let is_jumped_to = stretch.is_jumped_to();
         let is_jump =
             |frame| (frame == first && is_jumped_to) || (frame == after && stretch.wraps_after);
         let may_begin = |frame| marked != Marked::End(frame) || is_jump(frame);
