@@ -373,7 +373,21 @@ fn walk(
                     // Playing got to it before the jump, and the jump went elsewhere.
                     let is_over = is_jump && frames_to(now, frame, start) >= 1.0;
                     let is_there = reaches(now, start) && !is_over;
-                    (is_new && !is_jump && got_to(start)) || (is_new && is_there) || lap
+                    // Where the song lands on this frame, if it does.
+                    let lands_on = if is_jump && !is_moved {
+                        now.loop_region().map(LoopRegion::start)
+                    } else {
+                        starts_from(now, frame)
+                    };
+                    let is_just_after = lands_on.is_some_and(|beat| {
+                        let ahead = frames_from(now, beat, start);
+                        let is_here = frames_to(now, frame, beat).abs() < 1.0;
+                        let is_before_end = end.is_none_or(|end| beat < end);
+                        is_here && ahead <= 0.0 && ahead > -1.0 && is_before_end
+                    });
+                    (is_new && !is_jump && got_to(start))
+                        || (is_new && (is_there || is_just_after))
+                        || lap
                 }
             };
             if begins {
@@ -412,9 +426,20 @@ fn is_at_once(
 /// The frames, at the 1 kHz of these machines, that the song needs from `frame` to `beat` if it does
 /// not jump.
 fn frames_to(song: &Transport, frame: Frame, beat: Beat) -> f64 {
+    frames_from(song, song.position_at(frame).beat, beat)
+}
+
+fn frames_from(song: &Transport, from: Beat, to: Beat) -> f64 {
     let map = song.tempo_map();
-    let here = map.seconds_at(song.position_at(frame).beat);
-    (map.seconds_at(beat).get() - here.get()) * 1_000.0
+    (map.seconds_at(to).get() - map.seconds_at(from).get()) * 1_000.0
+}
+
+/// The beat playback starts from, if it does so on `frame`.
+fn starts_from(song: &Transport, frame: Frame) -> Option<Beat> {
+    match song.playback() {
+        Playback::Playing { since, from } if since == frame => Some(from),
+        _ => None,
+    }
 }
 
 /// Whether `left`, going on to `frame`, wraps there in a loop that ends on `end`.

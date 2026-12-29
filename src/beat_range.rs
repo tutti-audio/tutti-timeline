@@ -46,16 +46,16 @@ use tutti_units::{Beat, Frame, Samples};
 /// # When does a pass begin and end?
 ///
 /// The first pass begins on the frame playback reaches the start of the range: by playing up to
-/// it, or by a seek or a loop wrap that lands on it. After that, each lap of a loop that lands
+/// it, or by a play, a seek or a loop wrap that lands on it or less than a frame after it. After that, each lap of a loop that lands
 /// inside the range begins another, even past the start. A range with no start begins as soon as
 /// playback runs before its end, and one with no end goes on until a jump or a stop.
 ///
 /// A pass ends on the first of: the end of the range, a jump, or a stop. A range that ends where
 /// a loop does reaches its end on each wrap, whatever is queued for that frame. So does one that
-/// ends less than a frame before the loop. A pass takes at least one frame.
+/// ends less than a frame before the loop does. A pass takes at least one frame.
 ///
-/// A start less than a frame before the end of a loop is not reached there: the song goes back
-/// before any frame of the range is heard.
+/// A start less than a frame before the end of a loop is reached only on a lap in which a frame
+/// falls on it or after it. On the other laps the song goes back first, and no pass begins.
 ///
 /// Frames that do not follow on from the last ones end a pass too, with [`PassEnd::Missed`].
 #[derive(Clone, Debug)]
@@ -515,6 +515,7 @@ impl Beats {
     ///   ([`Marked::End`]).
     /// - Playing can get to the start beat on the frame of a wrap, in the last frame of the loop.
     ///   The song is not there but at the start of the loop, so no pass begins.
+    /// - A play, a seek or a wrap that lands less than a frame after the start beat is on it.
     /// - A pass takes one frame at least, though its end is reached on its first
     ///   (`is_reached`). Playing can get to the end on the frame of a wrap: that ends the lap
     ///   before, and the one that lands in the range goes on to the end of its own.
@@ -609,10 +610,27 @@ impl Beats {
         played.or(wrapped)
     }
 
+    /// Whether the song, which lands on `beat` on `frame`, lands less than a frame after the start.
+    /// No frame falls between the two, so the start counts as reached.
+    fn is_start_just_before(
+        self,
+        start: Beat,
+        beat: Beat,
+        frame: Frame,
+        transport: &Transport,
+    ) -> bool {
+        // On the frame of a wrap a change can take the song elsewhere than the loop says.
+        let here = transport.position_at(frame).beat;
+        start <= beat
+            && self.end.is_none_or(|end| beat < end)
+            && transport.frames_between(start, beat) < 1.0
+            && transport.frames_between(beat, here).abs() < 1.0
+    }
+
     /// The first frame of a playing `stretch`, or the one after it, on which a pass begins.
     fn find_start(self, has_begun: bool, marked: Marked, stretch: &Stretch<'_>) -> Option<Frame> {
         let transport = stretch.transport;
-        let Playback::Playing { since, .. } = transport.playback() else {
+        let Playback::Playing { since, from } = transport.playback() else {
             return None;
         };
         let (first, after) = (stretch.frames.start, stretch.frames.end);
@@ -636,6 +654,16 @@ impl Beats {
             }
         }
         if marked == Marked::Start(first) && !is_jumped_to {
+            return Some(first);
+        }
+        let lands_on = match stretch.begins {
+            Begins::Wrapped { .. } => transport.loop_region().map(LoopRegion::start),
+            _ => (since == first).then_some(from),
+        };
+        if let Some(beat) = lands_on
+            && may_begin(first)
+            && self.is_start_just_before(start, beat, first, transport)
+        {
             return Some(first);
         }
         let reach = |from| {

@@ -579,3 +579,45 @@ fn a_start_in_the_last_frame_of_a_loop_is_never_reached() {
     assert_passes(beat(1.000_002)..beat(1.000_005), &song, 60_000, &[]);
     assert_passes(beat(1.000_002).., &song, 60_000, &[]);
 }
+
+/// Each way to land on a beat one rounding step after the range starts: a wrap, a seek while
+/// playing and a play. No frame falls between the two, so the song is at the start.
+#[test]
+fn a_landing_a_rounding_step_after_the_start_is_on_it() {
+    let near = 4.0_f64.next_up();
+    let lap = 4 * BEAT;
+    let later = [
+        began(3 * BEAT),
+        ended(3 * BEAT + lap, PassEnd::Reached),
+        began(3 * BEAT + lap),
+    ];
+    let wraps = looping(5.0, near, 8.0);
+    assert_passes(beat(4.0)..beat(8.0), &wraps, 3 * BEAT + lap + 10, &later);
+
+    let plays = song(100, near);
+    assert_passes(beat(4.0)..beat(8.0), &plays, 1_000, &[began(100)]);
+
+    let mut machine = Machine::new(song(0, 0.0));
+    let at = At::Frame(frame(700));
+    let to = beat(near);
+    machine.command(Command::Seek { to, at }, frame(0)).unwrap();
+    assert_passes(
+        beat(4.0)..beat(8.0),
+        machine.transport(),
+        2_000,
+        &[began(700)],
+    );
+}
+
+/// Two frames after the start, the song has passed it.
+#[test]
+fn a_landing_past_the_start_begins_no_first_pass() {
+    let past = 4.0 + 2.0 / BEAT as f64;
+    assert_passes(
+        beat(4.0)..beat(8.0),
+        &looping(5.0, past, 8.0),
+        9 * BEAT,
+        &[],
+    );
+    assert_passes(beat(4.0)..beat(8.0), &song(100, past), 1_000, &[]);
+}
