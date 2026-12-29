@@ -401,9 +401,9 @@ fn a_loop_that_would_be_too_short_is_refused_at_the_call() {
     too_short(&mut machine, set);
 }
 
-/// Holds what takes effect on `reached` or later and lets it go at `from`.
-fn move_waiting(machine: &mut Machine, reached: u64, from: u64) {
-    let _ = machine.hold(frame(reached)).release(frame(from));
+/// Postpones what takes effect on `computed` or later to `to`.
+fn move_waiting(machine: &mut Machine, computed: u64, to: u64) {
+    machine.postpone(frame(computed), frame(to));
 }
 
 fn state_on(transport: &Transport, at: u64) -> PlayState {
@@ -411,7 +411,7 @@ fn state_on(transport: &Transport, at: u64) -> PlayState {
 }
 
 #[test]
-fn a_command_let_go_later_does_what_one_given_later_does() {
+fn a_command_postponed_does_what_one_given_later_does() {
     let commands = [
         vec![play(At::NextBlock)],
         vec![play(At::NextBlock), seek(8.0, At::NextBlock)],
@@ -449,7 +449,7 @@ fn a_command_let_go_later_does_what_one_given_later_does() {
 
 /// `advance` has not been called for ten seconds: the play took effect all the same.
 #[test]
-fn a_command_that_took_effect_is_not_held_though_not_advanced_to() {
+fn a_command_that_took_effect_is_not_postponed_though_not_advanced_to() {
     let mut machine = machine();
     give(&mut machine, play(At::NextBlock), 0);
     move_waiting(&mut machine, 480_000, 484_800);
@@ -462,7 +462,7 @@ fn a_command_that_took_effect_is_not_held_though_not_advanced_to() {
 
 /// Advanced to 4096 while a reader has computed to 8896, past the play on 4800.
 #[test]
-fn a_command_a_reader_is_past_is_not_held() {
+fn a_command_a_reader_is_past_is_not_postponed() {
     let mut machine = machine();
     give(&mut machine, play(At::NextBlock), 4_800);
     machine.advance(frame(4_096));
@@ -471,9 +471,9 @@ fn a_command_a_reader_is_past_is_not_held() {
     assert_eq!(state_on(machine.transport(), 4_800), PlayState::Playing);
 }
 
-/// A play on `reached` itself is computed by nobody, and is held.
+/// A play on `computed` itself is computed by nobody, and moves.
 #[test]
-fn a_command_on_the_first_frame_not_computed_is_held() {
+fn a_command_on_the_first_frame_not_computed_is_postponed() {
     let mut machine = machine();
     give(&mut machine, play(At::Frame(frame(600))), 0);
     move_waiting(&mut machine, 600, 700);
@@ -484,25 +484,50 @@ fn a_command_on_the_first_frame_not_computed_is_held() {
     assert_eq!(state_on(machine.transport(), 700), PlayState::Stopped);
 }
 
-/// A held command is on no snapshot and ends on no `advance`, so dropping it puts it back.
+/// The cut snapshot has nothing from its frame on, and taking it leaves the machine as it was.
 #[test]
-fn a_hold_that_is_dropped_leaves_every_command_where_it_was() {
+fn a_snapshot_until_a_frame_has_only_the_changes_before_it() {
     let mut machine = machine();
-    let later = At::Frame(frame(90_000));
-    give(&mut machine, play(later), 0);
-    give(&mut machine, seek(8.0, At::Beat(beat(1.0))), 0);
-    give(&mut machine, stop(StopMode::Stop, At::NextBar), 0);
+    give(&mut machine, play(At::Frame(frame(1_000))), 0);
+    give(&mut machine, seek(8.0, At::Frame(frame(2_000))), 0);
     let before = machine.transport().clone();
-    let held = machine.hold(frame(0));
-    assert_eq!(state_on(held.transport(), 90_000), PlayState::Stopped);
-    drop(held);
+    let cut = before.until(frame(2_000));
+    let changes = |transport: &Transport| {
+        std::iter::successors(transport.next_change(), |(_, after)| after.next_change())
+            .map(|(on, _)| on.get())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(changes(&before), [1_000, 2_000]);
+    assert_eq!(changes(&cut), [1_000]);
+    assert_eq!(changes(&before.until(frame(1_000))), [0; 0]);
+    assert_eq!(changes(&before.until(frame(2_001))), [1_000, 2_000]);
+    assert_eq!(
+        beat_on(cut.at(frame(2_000)), 2_000),
+        beat(1_000.0 / 24_000.0)
+    );
     assert_eq!(machine.transport(), &before);
-    assert_eq!(machine.deadline(), Some(frame(0)));
+    assert_eq!(machine.deadline(), Some(frame(1_000)));
 }
 
-/// Letting go at an earlier frame than the hold is as dropping it: readers computed up to there.
+/// Readers render past the cut on the cut snapshot: what waits between is played by nobody, and
+/// moves.
 #[test]
-fn nothing_is_let_go_before_the_frame_it_was_held_from() {
+fn what_waits_between_the_cut_and_what_was_rendered_since_is_postponed() {
+    let mut machine = machine();
+    give(&mut machine, play(At::Frame(frame(600))), 0);
+    let computed = frame(512);
+    let cut = machine.transport().until(computed);
+    // Two blocks of 512 more, past the frame of the play.
+    let rendered = frame(1_536);
+    assert!(!cut.plays_in(computed..rendered));
+    assert!(machine.postpone(computed, frame(2_000)).is_some());
+    assert_eq!(state_on(machine.transport(), 1_999), PlayState::Stopped);
+    assert_eq!(state_on(machine.transport(), 2_000), PlayState::Playing);
+}
+
+/// Letting what waits go no later than where it is leaves it there.
+#[test]
+fn nothing_is_postponed_to_an_earlier_frame() {
     let mut machine = machine();
     give(&mut machine, play(At::Frame(frame(600))), 0);
     move_waiting(&mut machine, 600, 100);
@@ -511,42 +536,21 @@ fn nothing_is_let_go_before_the_frame_it_was_held_from() {
 }
 
 #[test]
-fn release_gives_the_snapshot_only_when_it_changed() {
+fn postpone_gives_the_snapshot_only_when_it_changed() {
     let mut machine = machine();
-    assert!(machine.hold(frame(0)).release(frame(600)).is_none());
-    give(&mut machine, play(At::NextBlock), 0);
-    let held = machine.hold(frame(0));
-    let released = held.release(frame(600)).cloned();
-    assert_eq!(released.as_ref(), Some(machine.transport()));
+    assert!(machine.postpone(frame(0), frame(600)).is_none());
+    give(&mut machine, play(At::NextBlock), 600);
+    let postponed = machine.postpone(frame(0), frame(900)).cloned();
+    assert_eq!(postponed.as_ref(), Some(machine.transport()));
+    assert!(machine.postpone(frame(0), frame(900)).is_none());
 }
 
-/// A leaked guard cannot be dropped, so its commands come back with the next advance, not on a
-/// frame that readers were told they were stopped on.
+/// Also with nothing waiting: a command given after overtakes none.
 #[test]
-fn commands_of_a_forgotten_hold_come_back_at_the_next_advance() {
+fn a_command_given_after_a_postpone_comes_no_earlier() {
     let mut machine = machine();
-    give(&mut machine, play(At::NextBlock), 0);
-    std::mem::forget(machine.hold(frame(0)));
-    machine.advance(frame(480_000));
-    drop(machine.hold(frame(480_000)));
-    assert_eq!(state_on(machine.transport(), 480_000), PlayState::Playing);
-    let applied = tutti_timeline::CommandResult::Applied {
-        frame: frame(480_000),
-    };
-    assert_eq!(machine.finished()[0].result, applied);
-    assert_eq!(beat_on(machine.transport(), 480_000), beat(0.0));
-}
-
-/// The second hold looks past a stop that cancels the forgotten play, and leaves the play held.
-#[test]
-fn a_second_hold_keeps_what_a_forgotten_one_held() {
-    let mut machine = machine();
-    give(&mut machine, play(At::NextBlock), 96_000);
-    std::mem::forget(machine.hold(frame(0)));
-    give(&mut machine, stop(StopMode::Stop, At::NextBlock), 100_000);
-    assert_eq!(state_on(machine.transport(), 98_000), PlayState::Stopped);
-    let _ = machine.hold(frame(200_000)).release(frame(200_000));
-    machine.advance(frame(200_000));
-    let past = machine.transport_at(frame(98_000)).unwrap();
-    assert_eq!(state_on(past, 98_000), PlayState::Stopped);
+    machine.postpone(frame(0), frame(600));
+    assert_eq!(machine.earliest_frame(frame(100)), frame(600));
+    give(&mut machine, play(At::NextBlock), 100);
+    assert_eq!(machine.deadline(), Some(frame(600)));
 }

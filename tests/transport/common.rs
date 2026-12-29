@@ -79,7 +79,7 @@ pub(crate) fn queued_jump(transport: &Transport) -> Option<QueuedJump> {
     while let Some((frame, after)) = before.next_change() {
         let stops = plays(before) && !plays(after);
         let starts = !plays(before) && plays(after);
-        if starts || (before.locates() != after.locates() && !stops) {
+        if starts || (before.locate_id() != after.locate_id() && !stops) {
             return Some(QueuedJump {
                 beat: after.position_at(frame).beat,
                 frame,

@@ -16,14 +16,14 @@ const FRAMES: u64 = 6_000;
 const BLOCK: u64 = 64;
 
 /// A generator of numbers that are the same on every run (xorshift).
-struct Random(u64);
+pub(crate) struct Random(u64);
 
 impl Random {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         Self((seed + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
     }
 
-    fn below(&mut self, limit: u64) -> u64 {
+    pub(crate) fn below(&mut self, limit: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -70,7 +70,7 @@ impl Random {
         }
     }
 
-    fn command(&mut self, now: u64) -> Command {
+    pub(crate) fn command(&mut self, now: u64) -> Command {
         let at = self.at(now);
         match self.below(8) {
             0 => Command::Play { at },
@@ -97,7 +97,7 @@ impl Random {
         }
     }
 
-    fn machine(&mut self) -> Machine {
+    pub(crate) fn machine(&mut self) -> Machine {
         let rate = SampleRate::new(1_000.0).unwrap();
         let transport = Transport::new(
             self.tempo(),
@@ -120,10 +120,10 @@ impl Random {
     }
 }
 
-/// What readers may have computed stays as it was, nothing held is in the snapshot or starts
-/// before it is let go, and a hold that is dropped changes nothing.
+/// What readers may have computed stays as it was, the cut snapshot has nothing from its frame on,
+/// and nothing postponed starts before the frame it was postponed to.
 #[test]
-fn holding_and_letting_go_changes_no_frame_that_was_computed() {
+fn postponing_changes_no_frame_that_was_computed() {
     let mut moved = 0;
     for seed in 0..SONGS / 2 {
         let mut random = Random::new(seed);
@@ -137,11 +137,11 @@ fn holding_and_letting_go_changes_no_frame_that_was_computed() {
             // What is refused is left out.
             let _ = machine.command(random.command(now), Frame::new(now));
         }
-        let reached = now + random.below(600);
-        let from = reached + random.below(900);
+        let computed = now + random.below(600);
+        let to = computed + random.below(900);
         let before = machine.clone();
         // Past everything that was given a frame.
-        let end = from + 1_500;
+        let end = to + 1_500;
         let states = |transport: &Transport, frames: Range<u64>| -> Vec<_> {
             let on = |frame| {
                 let frame = Frame::new(frame);
@@ -150,34 +150,28 @@ fn holding_and_letting_go_changes_no_frame_that_was_computed() {
             };
             frames.map(on).collect()
         };
-        let computed = states(before.transport(), now..reached);
+        let kept = states(before.transport(), now..computed);
 
-        drop(machine.hold(Frame::new(reached)));
-        assert_eq!(
-            states(machine.transport(), now..end),
-            states(before.transport(), now..end),
-            "seed {seed}: dropped"
+        let cut = before.transport().until(Frame::new(computed));
+        assert_eq!(states(&cut, now..computed), kept, "seed {seed}: cut");
+        assert!(
+            core::iter::successors(cut.next_change(), |(_, after)| after.next_change())
+                .all(|(on, _)| on.get() < computed),
+            "seed {seed}: a change from {computed} on"
         );
-
-        let held = machine.hold(Frame::new(reached));
+        let cut_states = states(&cut, now..end);
+        machine.postpone(Frame::new(computed), Frame::new(to));
         assert_eq!(
-            states(held.transport(), now..reached),
-            computed,
-            "seed {seed}: held"
+            states(machine.transport(), now..computed),
+            kept,
+            "seed {seed}: computed"
         );
-        let held_states = states(held.transport(), now..end);
-        held.release(Frame::new(from));
+        // Until `to`, what was postponed does not show.
+        let until = (to - now) as usize;
         assert_eq!(
-            states(machine.transport(), now..reached),
-            computed,
-            "seed {seed}: let go"
-        );
-        // Until `from`, what was let go does not show.
-        let until = (from - now) as usize;
-        assert_eq!(
-            states(machine.transport(), now..from),
-            held_states[..until],
-            "seed {seed}: before the frame it was let go at"
+            states(machine.transport(), now..to),
+            cut_states[..until],
+            "seed {seed}: before the frame it was postponed to"
         );
         moved += u64::from(
             states(machine.transport(), now..end) != states(before.transport(), now..end),
@@ -296,7 +290,7 @@ fn walk(
     let mut has_begun = false;
     let mut reached_on = None;
     let mut before: Option<&Transport> = None;
-    let mut locates = None;
+    let mut locate_id = None;
     let mut expected = 0;
     for frame in followed.iter().flat_map(Clone::clone).map(Frame::new) {
         let now = machine.transport_at(frame).unwrap();
@@ -328,7 +322,7 @@ fn walk(
             before = None;
         }
         expected = next.get();
-        let is_moved = locates.is_some_and(|locates| locates != now.locates());
+        let is_moved = locate_id.is_some_and(|id| id != now.locate_id());
         let reaches = |of: &Transport, beat| of.next_frame_at(beat, frame) == Some(frame);
         // The transport of the frame before says what playback got to; this one's counts too
         // if the song did not jump here.
@@ -387,7 +381,7 @@ fn walk(
             }
         }
         before = Some(now);
-        locates = Some(now.locates());
+        locate_id = Some(now.locate_id());
     }
     passes
 }
@@ -492,11 +486,10 @@ fn the_frame_told_of_a_command_is_the_one_it_takes_effect_on() {
             let queued = machine.command(random.command(now), Frame::new(now));
             ids.extend(queued.map(|queued| queued.id));
         }
-        // Some are held and let go later, which moves them.
+        // Some are postponed, which moves them.
         if random.below(3) == 0 {
             let before: Vec<_> = ids.iter().map(|id| machine.command_frame(*id)).collect();
-            let held = machine.hold(Frame::new(now));
-            held.release(Frame::new(now + random.below(900)));
+            machine.postpone(Frame::new(now), Frame::new(now + random.below(900)));
             moved += ids
                 .iter()
                 .zip(before)

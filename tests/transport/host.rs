@@ -117,10 +117,10 @@ fn a_position_elsewhere_is_a_jump() {
     for to in [40.0, 0.0, STEP + 2.1 / 24_000.0, STEP - 2.1 / 24_000.0] {
         let mut host = host();
         host.update(Frame::ZERO, at(0.0));
-        let locates = host.transport().locates();
+        let id = host.transport().locate_id();
         assert!(host.update(Frame::new(BLOCK), at(to)), "to {to}");
         assert_eq!(jumps(&host, BLOCK), 1, "to {to}");
-        assert_ne!(host.transport().locates(), locates);
+        assert_ne!(host.transport().locate_id(), id);
         assert_beat(&host, BLOCK, to);
     }
 }
@@ -223,7 +223,7 @@ fn a_tempo_change_on_a_wrap_of_the_host_stays_in_the_loop() {
             ..at(beat)
         };
         host.update(Frame::ZERO, looped(0.0));
-        let locates = host.transport().locates();
+        let id = host.transport().locate_id();
         let faster = HostPosition {
             tempo: Bpm::new(121.0),
             ..looped(said)
@@ -231,7 +231,7 @@ fn a_tempo_change_on_a_wrap_of_the_host_stays_in_the_loop() {
         assert!(host.update(Frame::new(23_999), faster));
         assert_beat(&host, 23_999, place);
         assert_eq!(jumps(&host, 23_999), 1, "said {said}");
-        assert_eq!(host.transport().locates(), locates, "said {said}");
+        assert_eq!(host.transport().locate_id(), id, "said {said}");
         // A loop at 121 BPM is 23 801.7 frames.
         assert_eq!(jumps(&host, 23_999 + 23_700), 1);
         assert_eq!(jumps(&host, 23_999 + 23_900), 2);

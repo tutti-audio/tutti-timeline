@@ -92,7 +92,7 @@ pub struct HostPosition {
 ///
 /// During a tempo ramp the position lies between where the old and new tempo would take it, which
 /// is also playing on. A position more than a frame outside that is a seek. It counts in
-/// [`Position::jumps`](crate::Position::jumps) and [`Transport::locates`].
+/// [`Position::jumps`](crate::Position::jumps) and [`Transport::locate_id`].
 ///
 /// A looping host goes back to the start by itself, and the transport wraps there too, on the
 /// frame it works out. The two may be a frame apart, and count as one jump.

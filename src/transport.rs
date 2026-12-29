@@ -2,6 +2,7 @@ use crate::at::is_grid;
 use crate::grid::{LINE_TOLERANCE, line_after, line_at_or_before};
 use crate::loop_region::{LoopRegion, LoopTooShort};
 use alloc::sync::Arc;
+use core::num::NonZeroU64;
 use core::ops::Range;
 use tutti_music::{BarPosition, MeterMap};
 use tutti_tempo::{FRAME_TOLERANCE, TempoMap, TempoView, first_frame_at_or_after};
@@ -96,27 +97,29 @@ impl Jumps {
     }
 }
 
-/// A count of the times the position was moved on purpose, by a seek or a stop.
+/// Says which move of the position a transport is after. A move is a seek, or a stop that
+/// changes the position. A loop wrap is none.
 ///
-/// A stop counts only if it moves the position. A loop wrap does not count. A player that
-/// prepares before playback starts reports the count it is ready for, and another count means
-/// the position has moved since. See [`Locate`](crate::Locate).
+/// A player that prepares before playback starts reports the id it is ready for, and another id
+/// means the position has moved since. See [`Locate`](crate::Locate). Equal or not is all an id
+/// says: ids have no order, and do not count the moves. No id is zero, so that a reader can keep
+/// zero for none. The position a [`Transport`] starts with has the id 1.
 ///
 /// # Queued moves
 ///
-/// A snapshot shows the count of each move still [to come](Transport::next_change). One
-/// [`Machine`](crate::Machine) never shows one count for two moves, that is for another command or
-/// another beat: a player ready for a move that was cancelled, or that another came before, does
-/// not look ready for the new one. So counts only grow, and may skip some. A move whose frame alone
-/// changes, as with the tempo, keeps its count, unless another move now comes before it. A new
-/// `Machine` made from an old transport starts from the count in force.
+/// A snapshot shows the id of each move still [to come](Transport::next_change). One
+/// [`Machine`](crate::Machine) gives a move the same id for as long as it is of the same command
+/// and goes to the same beat: however the queue changes round it, as its frame moves, and once it
+/// is applied. A move to another beat, as a stop that [returns](crate::StopMode::ReturnToStart)
+/// can make while it waits, has another id. No id is used for two moves of a machine, a cancelled
+/// command's included. A new `Machine` made from a transport numbers on from the id in it.
 ///
 /// # Examples
 ///
-/// A seek adds one:
+/// A seek makes a move:
 ///
 /// ```
-/// use tutti_timeline::{At, Command, Locates, Machine};
+/// use tutti_timeline::{At, Command, Machine};
 /// use tutti_units::{Beat, Frame};
 /// # use tutti_music::MeterMap;
 /// # use tutti_tempo::TempoMap;
@@ -127,35 +130,52 @@ impl Jumps {
 /// #     Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
 ///
 /// let mut machine = Machine::new(transport);
-/// let before = machine.transport().locates();
+/// let before = machine.transport().locate_id();
 ///
 /// let seek = Command::Seek { to: Beat::new(8.0), at: At::NextBlock };
 /// machine.command(seek, Frame::ZERO)?;
+/// let queued = machine.transport().at(Frame::ZERO).locate_id();
 /// machine.advance(Frame::ZERO);
 ///
-/// let after = machine.transport().locates();
-/// assert_eq!(before, Locates::new(0));
-/// assert_eq!(after.get(), before.get() + 1);
+/// assert_eq!(before.get().get(), 1);
+/// assert_ne!(queued, before);
+/// assert_eq!(machine.transport().locate_id(), queued);
 /// # Ok::<(), tutti_timeline::CommandError>(())
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Locates(u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocateId(NonZeroU64);
 
-impl Locates {
-    /// Creates a count of `locates`.
+impl LocateId {
+    /// The id of the position a transport starts with.
+    const FIRST: Self = Self(NonZeroU64::MIN);
+
+    /// Creates the id `id`.
     ///
-    /// See [`Locates`](Self#examples) for an example.
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroU64;
+    /// use tutti_timeline::LocateId;
+    ///
+    /// let id = NonZeroU64::new(7).unwrap();
+    /// assert_eq!(LocateId::new(id).get(), id);
+    /// ```
     #[must_use]
-    pub const fn new(locates: u64) -> Self {
-        Self(locates)
+    pub const fn new(id: NonZeroU64) -> Self {
+        Self(id)
     }
 
-    /// Returns the count.
+    /// Returns the number of the id.
     ///
-    /// See [`Locates`](Self#examples) for an example.
+    /// See [`new`](Self::new) for an example.
     #[must_use]
-    pub const fn get(self) -> u64 {
+    pub const fn get(self) -> NonZeroU64 {
         self.0
+    }
+
+    /// The id after this one. It wraps: only equality is read.
+    pub(crate) fn next(self) -> Self {
+        self.0.checked_add(1).map_or(Self::FIRST, Self)
     }
 }
 
@@ -309,7 +329,7 @@ pub struct Transport {
     jumped_at: Option<Frame>,
     /// The frame it last started to play from stopped.
     rolled_at: Option<Frame>,
-    locates: Locates,
+    locate_id: LocateId,
     /// The changes that made this snapshot.
     changes: u64,
     /// The frame of the last of them, and how many came on frames before it.
@@ -322,7 +342,7 @@ pub struct Transport {
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Counts {
     jumps: u64,
-    locates: u64,
+    locate_id: u64,
     changes: u64,
     jumped_at: u64,
     rolled_at: u64,
@@ -435,7 +455,7 @@ impl Transport {
             jumps: Jumps::default(),
             jumped_at: None,
             rolled_at: None,
-            locates: Locates::default(),
+            locate_id: LocateId::FIRST,
             changes: 0,
             last_change: None,
             next: None,
@@ -601,11 +621,11 @@ impl Transport {
         self.rolled_at
     }
 
-    /// Returns how many times the position has been moved on purpose.
+    /// Returns the id of the last move of the position. See [`LocateId`].
     ///
     /// # Examples
     ///
-    /// A seek counts in both, and a loop wrap only in the jumps:
+    /// A loop wrap is a jump and no move:
     ///
     /// ```
     /// use tutti_timeline::{LoopRegion, Playback, Transport};
@@ -622,12 +642,12 @@ impl Transport {
     ///     .with_loop(LoopRegion::new(Beat::ZERO, Beat::new(4.0)))?;
     /// // One wrap, and nothing was moved on purpose.
     /// assert_eq!(transport.position_at(Frame::new(96_000)).jumps.get(), 1);
-    /// assert_eq!(transport.locates().get(), 0);
+    /// assert_eq!(transport.locate_id().get().get(), 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn locates(&self) -> Locates {
-        self.locates
+    pub fn locate_id(&self) -> LocateId {
+        self.locate_id
     }
 
     /// Returns how many changes made this snapshot.
@@ -783,6 +803,57 @@ impl Transport {
         transport
     }
 
+    /// Returns this snapshot with only the queued changes before frame `frame`.
+    ///
+    /// Use it while the first frame a command can take effect on moves on, as when the latency
+    /// of an audio graph grows: your readers have this snapshot, you make the change, and
+    /// [`Machine::postpone`](crate::Machine::postpone) moves what was cut off. Give `postpone`
+    /// this same `frame` as `computed`. Your readers may render on past it meanwhile, and what
+    /// was cut off is played by none of them, so it all has to move.
+    ///
+    /// It allocates if a change stays queued, so call it from an ordinary thread.
+    ///
+    /// # Examples
+    ///
+    /// Readers that render the blocks after frame 512 on the cut snapshot hear no play on
+    /// frame 600:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// machine.command(Command::Play { at: At::Frame(Frame::new(600)) }, Frame::ZERO)?;
+    ///
+    /// let computed = Frame::new(512);
+    /// let cut = machine.transport().until(computed);
+    /// assert!(!cut.plays_in(computed..Frame::new(1_536)));
+    /// machine.postpone(computed, Frame::new(2_000));
+    /// assert!(machine.transport().plays_in(Frame::new(2_000)..Frame::new(2_001)));
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use]
+    pub fn until(&self, frame: Frame) -> Self {
+        let mut cut = self.clone();
+        cut.next = self
+            .next
+            .as_deref()
+            .filter(|change| change.frame < frame)
+            .map(|change| {
+                // There are at most `Machine::CAPACITY` changes.
+                Arc::new(Change {
+                    frame: change.frame,
+                    transport: change.transport.until(frame),
+                })
+            });
+        cut
+    }
+
     /// Cuts `span` at the queued changes, and pairs each piece with its transport.
     ///
     /// The pieces come in order and nothing allocates. Use it to render a block that a change falls
@@ -877,9 +948,9 @@ impl Transport {
             .any(|(_, transport)| matches!(transport.playback(), Playback::Playing { .. }))
     }
 
-    /// Replaces the count of locates after a move, which the machine numbers.
-    pub(crate) fn number_locate(&mut self, locates: Locates) {
-        self.locates = locates;
+    /// Replaces the id of the last move, which the machine gives.
+    pub(crate) fn set_locate_id(&mut self, id: LocateId) {
+        self.locate_id = id;
     }
 
     /// Counts one more change, on `frame`.
@@ -1348,8 +1419,9 @@ impl Transport {
         let jumps = self.position_at(now).jumps;
         let wrapped = self.jumps_between(now, Frame::new(now.get().saturating_add(1)));
         self.jumps = jumps.after(u64::from(jump));
-        // It wraps: only equality is read.
-        self.locates = Locates(self.locates.0.wrapping_add(u64::from(jump)));
+        if jump {
+            self.locate_id = self.locate_id.next();
+        }
         if jump || wrapped.total() > 0 {
             self.jumped_at = Some(now);
         } else if matches!(playback, Playback::Playing { .. }) {
@@ -1411,7 +1483,7 @@ impl Transport {
         let (last_change_at, changes_before_last) = self.last_change.unwrap_or_default();
         Counts {
             jumps: self.jumps.0,
-            locates: self.locates.0,
+            locate_id: self.locate_id.get().get(),
             changes: self.changes,
             jumped_at: frame(self.jumped_at),
             rolled_at: frame(self.rolled_at),
@@ -1428,7 +1500,8 @@ impl Transport {
         let known = |bit: u64, frame: u64| (counts.known & bit != 0).then_some(Frame::new(frame));
         self.playback = playback;
         self.jumps = Jumps(counts.jumps);
-        self.locates = Locates(counts.locates);
+        // Zero, as in zeroed counts, is no id.
+        self.locate_id = NonZeroU64::new(counts.locate_id).map_or(LocateId::FIRST, LocateId);
         self.changes = counts.changes;
         self.jumped_at = known(Counts::JUMPED, counts.jumped_at);
         self.rolled_at = known(Counts::ROLLED, counts.rolled_at);

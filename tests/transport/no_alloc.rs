@@ -35,7 +35,7 @@ fn no_query_allocates() {
     let mut hint = 0;
     let mut acc = 0;
     let queued = machine.transport().clone();
-    let mut locate = Locate::new(queued.locates(), beat(0.0), 4, frame(0), None);
+    let mut locate = Locate::new(queued.locate_id(), beat(0.0), 4, frame(0), None);
     let mut cursor = RunCursor::default();
     assert_no_alloc(|| {
         for transport in [&looped, &still] {
@@ -80,8 +80,8 @@ fn no_query_allocates() {
     });
     assert_no_alloc(|| {
         for block in 1..2_000 {
-            let count = queued.at(frame(block * 64)).locates();
-            locate.report((block % 4) as usize, Some(count)).unwrap();
+            let id = queued.at(frame(block * 64)).locate_id();
+            locate.report((block % 4) as usize, Some(id)).unwrap();
             acc += u64::from(locate.poll(frame(block * 64)).is_some());
         }
     });

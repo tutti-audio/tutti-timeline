@@ -3,7 +3,7 @@
 
 use tutti_timeline::{
     At, Command, CommandError, CommandId, CommandResult, FinishedCommand, InvalidLoop, Jumped,
-    Jumps, Locate, Locates, LoopRegion, LoopTooShort, Machine, NoSuchClip, NotFinite, PlayState,
+    Jumps, Locate, LocateId, LoopRegion, LoopTooShort, Machine, NoSuchClip, NotFinite, PlayState,
     Playback, Position, Queued, Roll, Run, RunCursor, Runs, SecondsPerBeat, SecondsPerSecond,
     Segment, StopMode, TimeMap, TimeMapError, Transport,
 };
@@ -40,7 +40,7 @@ fn every_public_type_is_send_and_sync() {
     assert_send_sync::<TimeMap<tutti_units::Seconds>>();
     assert_send_sync::<TimeMapError>();
     assert_send_sync::<Locate>();
-    assert_send_sync::<Locates>();
+    assert_send_sync::<LocateId>();
     assert_send_sync::<NoSuchClip>();
     assert_send_sync::<Roll>();
 }

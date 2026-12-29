@@ -230,7 +230,7 @@ fn the_position_is_the_same_to_the_bit_with_and_without_the_change() {
     );
     assert_eq!(changed.playback(), start.playback());
     assert_eq!(changed.roll_frame(), start.roll_frame());
-    assert_eq!(changed.locates(), start.locates());
+    assert_eq!(changed.locate_id(), start.locate_id());
 }
 
 /// The bar of beat `at`, as `(bar, beat in bar)`.

@@ -174,14 +174,14 @@ fn a_full_queue_is_not_checked_for() {
     );
 }
 
-/// Each move queued in `transport`: its frame, the beat it goes to and its count.
+/// Each move queued in `transport`: its frame, the beat it goes to and its id.
 fn moves(transport: &Transport) -> Vec<(u64, f64, u64)> {
     let mut before = transport;
     let mut moves = Vec::new();
     while let Some((on, after)) = before.next_change() {
-        if after.locates() != before.locates() {
+        if after.locate_id() != before.locate_id() {
             let beat = after.position_at(on).beat.get();
-            moves.push((on.get(), beat, after.locates().get()));
+            moves.push((on.get(), beat, after.locate_id().get().get()));
         }
         before = after;
     }
@@ -189,55 +189,38 @@ fn moves(transport: &Transport) -> Vec<(u64, f64, u64)> {
 }
 
 #[test]
-fn a_move_that_another_comes_before_takes_a_new_count() {
-    let mut machine = rolling();
-    give(&mut machine, seek(16.0, on(9_000)));
-    assert_eq!(moves(machine.transport()), [(9_000, 16.0, 1)]);
-    give(&mut machine, seek(8.0, on(4_000)));
-    assert_eq!(
-        moves(machine.transport()),
-        [(4_000, 8.0, 2), (9_000, 16.0, 3)]
-    );
-    machine.advance(frame(4_000));
-    assert_eq!(machine.transport().locates().get(), 2);
-    assert_eq!(moves(machine.transport()), [(9_000, 16.0, 3)]);
-    machine.advance(frame(9_000));
-    assert_eq!(machine.transport().locates().get(), 3);
-}
-
-#[test]
-fn the_count_of_a_cancelled_move_is_not_shown_again() {
+fn the_id_of_a_cancelled_move_is_not_shown_again() {
     let mut machine = rolling();
     let first = give(&mut machine, seek(16.0, on(9_000)));
     give(&mut machine, change(90.0, on(1_000)));
-    assert_eq!(moves(machine.transport())[0].2, 1, "the same move");
+    assert_eq!(moves(machine.transport())[0].2, 2, "the same move");
     let cancelled = machine.cancel_if(frame(0), |id, _| id == first);
     assert_eq!(cancelled.commands.len(), 1);
     give(&mut machine, seek(8.0, on(9_000)));
-    assert_eq!(moves(machine.transport()), [(9_000, 8.0, 2)]);
+    assert_eq!(moves(machine.transport()), [(9_000, 8.0, 3)]);
 }
 
 /// A clip prepares for a place in the song, not for a frame.
 #[test]
-fn a_move_whose_frame_changes_with_the_tempo_keeps_its_count() {
+fn a_move_whose_frame_changes_with_the_tempo_keeps_its_id() {
     let mut machine = rolling();
     machine
         .command(seek(16.0, At::NextBar), frame(100))
         .unwrap();
-    assert_eq!(moves(machine.transport()), [(96_000, 16.0, 1)]);
+    assert_eq!(moves(machine.transport()), [(96_000, 16.0, 2)]);
     machine
         .command(change(121.0, on(1_000)), frame(100))
         .unwrap();
-    let [(on, beat, count)] = moves(machine.transport())[..] else {
+    let [(on, beat, id)] = moves(machine.transport())[..] else {
         panic!("one move");
     };
     assert!(on < 96_000, "{on}");
-    assert_eq!((beat, count), (16.0, 1));
+    assert_eq!((beat, id), (16.0, 2));
 }
 
 /// The same command on the same frame, but to another beat, is another move.
 #[test]
-fn a_move_that_goes_to_another_beat_takes_a_new_count() {
+fn a_move_that_goes_to_another_beat_takes_a_new_id() {
     let mut machine = Machine::new(stopped(tempo(120.0)));
     let first = give(&mut machine, seek(4.0, on(1_000)));
     give(&mut machine, Command::Play { at: on(2_000) });
@@ -246,21 +229,21 @@ fn a_move_that_goes_to_another_beat_takes_a_new_count() {
         mode: StopMode::ReturnToStart,
     };
     give(&mut machine, back);
-    assert_eq!(moves(machine.transport())[1], (9_000, 4.0, 2));
+    assert_eq!(moves(machine.transport())[1], (9_000, 4.0, 3));
     // Without the seek, playing starts on beat 0, and the stop goes back there.
     let cancelled = machine.cancel_if(frame(0), |id, _| id == first);
     assert_eq!(cancelled.commands.len(), 1);
-    assert_eq!(moves(machine.transport()), [(9_000, 0.0, 3)]);
+    assert_eq!(moves(machine.transport()), [(9_000, 0.0, 4)]);
 }
 
 #[test]
-fn a_machine_made_from_a_transport_that_has_moved_counts_on() {
+fn a_machine_made_from_a_transport_that_has_moved_numbers_on() {
     let mut old = rolling();
     give(&mut old, seek(8.0, on(100)));
     old.advance(frame(100));
     let mut machine = Machine::new(old.transport().clone());
     machine.command(seek(16.0, on(9_000)), frame(200)).unwrap();
-    assert_eq!(moves(machine.transport()), [(9_000, 16.0, 2)]);
+    assert_eq!(moves(machine.transport()), [(9_000, 16.0, 3)]);
 }
 
 /// The next of a fixed series of numbers below `bound`.
@@ -372,8 +355,8 @@ fn replay(
     (machine, given)
 }
 
-/// All that `transport` and its queued changes say, but the counts of locates.
-fn without_locates(transport: &Transport) -> Vec<String> {
+/// All that `transport` and its queued changes say, but the ids of its moves.
+fn without_ids(transport: &Transport) -> Vec<String> {
     let mut at = Some((Frame::ZERO, transport));
     let mut said = Vec::new();
     while let Some((on, now)) = at {
@@ -393,8 +376,8 @@ fn without_locates(transport: &Transport) -> Vec<String> {
 }
 
 /// After any cancels, the machine is as one that never got the cancelled commands, but for the
-/// counts of locates, and every frame before `from` reads as it did. One count is only ever
-/// shown for one beat, which for a seek is one command, and the queued counts only grow.
+/// ids of its moves, and every frame before `from` reads as it did. One id is only ever shown
+/// for one beat, which for a seek is one command, and no two queued moves share one.
 #[test]
 fn a_cancelled_command_leaves_no_trace() {
     let mut numbers = Numbers(0x2545_f491_4f6c_dd1d, 0);
@@ -409,7 +392,7 @@ fn a_cancelled_command_leaves_no_trace() {
         let (mut steps, mut left_out) = (Vec::new(), Vec::new());
         let mut given: Vec<(CommandId, usize)> = Vec::new();
         let (mut now, mut from) = (0, 0);
-        let mut counted: HashMap<u64, f64> = HashMap::new();
+        let mut numbered: HashMap<u64, f64> = HashMap::new();
         for _ in 0..40 {
             match numbers.below(6) {
                 0 => {
@@ -439,8 +422,8 @@ fn a_cancelled_command_leaves_no_trace() {
                         let after = machine.transport().at(read);
                         let before = before.at(read);
                         assert_eq!(
-                            (after.position_at(read), after.locates()),
-                            (before.position_at(read), before.locates()),
+                            (after.position_at(read), after.locate_id()),
+                            (before.position_at(read), before.locate_id()),
                             "case {case}"
                         );
                     }
@@ -455,16 +438,16 @@ fn a_cancelled_command_leaves_no_trace() {
             }
             let (other, others) = replay(&start, &steps, &left_out);
             assert_eq!(
-                without_locates(machine.transport()),
-                without_locates(other.transport()),
+                without_ids(machine.transport()),
+                without_ids(other.transport()),
                 "case {case}"
             );
-            let mut last = machine.transport().locates().get();
-            for (_, beat, count) in moves(machine.transport()) {
-                assert!(count > last, "case {case}: {count} after {last}");
-                last = count;
-                let first = *counted.entry(count).or_insert(beat);
-                assert_eq!(first, beat, "case {case}: count {count}");
+            let mut queued = vec![machine.transport().locate_id().get().get()];
+            for (_, beat, id) in moves(machine.transport()) {
+                assert!(!queued.contains(&id), "case {case}: {id} twice");
+                queued.push(id);
+                let first = *numbered.entry(id).or_insert(beat);
+                assert_eq!(first, beat, "case {case}: id {id}");
             }
             assert_eq!(machine.deadline(), other.deadline(), "case {case}");
             assert_eq!(machine.pending(), other.pending(), "case {case}");

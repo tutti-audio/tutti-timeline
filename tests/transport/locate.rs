@@ -1,7 +1,8 @@
-//! What a snapshot states of the queue, the locate count, and when to roll.
+//! What a snapshot states of the queue, the locate id, and when to roll.
 
 use crate::common::*;
-use tutti_timeline::{At, Command, Locate, Locates, Machine, NoSuchClip, Roll, StopMode};
+use core::num::NonZeroU64;
+use tutti_timeline::{At, Command, Locate, LocateId, Machine, NoSuchClip, Roll, StopMode};
 use tutti_units::Samples;
 
 fn pending(at: f64, on: u64, rolls: bool) -> Option<QueuedJump> {
@@ -154,26 +155,35 @@ fn a_new_machine_states_nothing_queued() {
 }
 
 #[test]
-fn the_locate_count_rises_on_a_seek_and_a_moving_stop() {
+fn the_locate_id_changes_on_a_seek_and_a_moving_stop() {
     let mut machine = Machine::new(stopped(tempo(120.0)));
     let mut apply = |command: Command, now: u64| {
         machine.command(command, frame(now)).unwrap();
         match machine.advance(frame(now)) {
-            Some(transport) => transport.locates().get(),
-            None => machine.transport().locates().get(),
+            Some(transport) => transport.locate_id(),
+            None => machine.transport().locate_id(),
         }
     };
     let now = At::NextBlock;
-    assert_eq!(apply(seek(4.0, now), 0), 1, "a seek while stopped");
-    assert_eq!(apply(seek(4.0, now), 0), 2, "a seek to the same beat");
-    assert_eq!(apply(play(now), 0), 2, "a play");
+    let start = id(1);
+    let first = apply(seek(4.0, now), 0);
+    assert_ne!(first, start, "a seek while stopped");
+    let again = apply(seek(4.0, now), 0);
+    assert!(again != first && again != start, "a seek to the same beat");
+    assert_eq!(apply(play(now), 0), again, "a play");
     let region = Some(region(4.0, 8.0));
-    assert_eq!(apply(Command::Loop { region, at: now }, 10), 2);
-    assert_eq!(apply(retempo(90.0), 20), 2);
-    assert_eq!(apply(seek(5.0, now), 30), 3, "a seek while playing");
-    assert_eq!(apply(stop(StopMode::Pause, now), 1_000), 3, "a pause");
-    assert_eq!(apply(stop(StopMode::Stop, now), 1_000), 4, "a moving stop");
-    assert_eq!(apply(stop(StopMode::Stop, now), 1_000), 4, "a still stop");
+    assert_eq!(apply(Command::Loop { region, at: now }, 10), again);
+    assert_eq!(apply(retempo(90.0), 20), again);
+    let moved = apply(seek(5.0, now), 30);
+    assert_ne!(moved, again, "a seek while playing");
+    assert_eq!(apply(stop(StopMode::Pause, now), 1_000), moved, "a pause");
+    let stopped_at_zero = apply(stop(StopMode::Stop, now), 1_000);
+    assert_ne!(stopped_at_zero, moved, "a moving stop");
+    assert_eq!(
+        apply(stop(StopMode::Stop, now), 1_000),
+        stopped_at_zero,
+        "a still stop"
+    );
 
     // A loop wrap is a jump and no locate.
     let looped = playing(stopped(tempo(120.0)), 0, 0.0)
@@ -183,12 +193,16 @@ fn the_locate_count_rises_on_a_seek_and_a_moving_stop() {
     machine.command(retempo(90.0), frame(100_000)).unwrap();
     let wrapped = machine.advance(frame(100_000)).unwrap();
     assert!(wrapped.position_at(frame(100_000)).jumps.get() > 0);
-    assert_eq!(wrapped.locates(), Locates::new(0));
+    assert_eq!(wrapped.locate_id(), id(1));
+}
+
+fn id(id: u64) -> LocateId {
+    LocateId::new(NonZeroU64::new(id).unwrap())
 }
 
 fn locate(clips: usize, bound: Option<usize>) -> Locate {
     Locate::new(
-        Locates::new(3),
+        id(3),
         beat(8.0),
         clips,
         frame(1_000),
@@ -199,18 +213,15 @@ fn locate(clips: usize, bound: Option<usize>) -> Locate {
 #[test]
 fn a_locate_rolls_when_the_last_clip_is_prepared() {
     let mut locate = locate(3, Some(500));
-    let mine = Some(Locates::new(3));
-    assert_eq!(
-        (locate.count(), locate.target()),
-        (Locates::new(3), beat(8.0))
-    );
+    let mine = Some(id(3));
+    assert_eq!((locate.id(), locate.target()), (id(3), beat(8.0)));
     for (clip, waiting) in [(2, 2), (0, 1), (0, 1)] {
         locate.report(clip, mine).unwrap();
         assert_eq!(locate.waiting(), waiting);
         assert_eq!(locate.poll(frame(1_001)), None);
     }
-    // An earlier locate's count, or none, is not this one's.
-    locate.report(1, Some(Locates::new(2))).unwrap();
+    // An earlier locate's id, or none, is not this one's.
+    locate.report(1, Some(id(2))).unwrap();
     assert_eq!(locate.poll(frame(1_001)), None);
     locate.report(1, mine).unwrap();
     assert_eq!(locate.poll(frame(1_001)), Some(Roll::Ready));
@@ -228,7 +239,7 @@ fn a_locate_rolls_at_its_bound_and_says_so() {
     assert_eq!(bounded.deadline(), Some(frame(1_500)));
     assert_eq!(bounded.poll(frame(1_499)), None);
     assert_eq!(bounded.poll(frame(1_500)), Some(Roll::BoundPassed));
-    bounded.report(0, Some(Locates::new(3))).unwrap();
+    bounded.report(0, Some(id(3))).unwrap();
     assert_eq!(bounded.poll(frame(1_500)), Some(Roll::Ready));
 
     let unbounded = locate(1, None);

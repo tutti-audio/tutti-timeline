@@ -200,11 +200,11 @@ pub use command::{Command, CommandError, CommandId, CommandResult, FinishedComma
 pub use host::{HostPosition, HostSnapshot, HostTransport};
 pub use locate::{Locate, NoSuchClip, Roll};
 pub use loop_region::{InvalidLoop, LoopRegion, LoopTooShort};
-pub use machine::{Cancelled, HeldCommands, Machine, Queued, WaitingCommand};
+pub use machine::{Cancelled, CommandStep, Machine, Queued, WaitingCommand};
 pub use runs::{Run, RunCursor, Runs};
 pub use time_map::{SecondsPerBeat, SecondsPerSecond, Segment, TimeAxis, TimeMap, TimeMapError};
 pub use transport::{
-    GridPosition, Jumped, Jumps, Locates, NotFinite, PlayState, Playback, Position, Transport,
+    GridPosition, Jumped, Jumps, LocateId, NotFinite, PlayState, Playback, Position, Transport,
 };
 
 #[cfg(doctest)]

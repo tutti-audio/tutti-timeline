@@ -1,6 +1,6 @@
 //! Waiting for players to be ready before playback starts.
 
-use crate::transport::Locates;
+use crate::transport::LocateId;
 use alloc::vec;
 use alloc::vec::Vec;
 use tutti_units::{Beat, Frame, Samples};
@@ -45,12 +45,12 @@ pub struct NoSuchClip(pub usize);
 ///
 /// let (to, now) = (Beat::new(16.0), Frame::new(0));
 /// machine.command(Command::Seek { to, at: At::NextBlock }, now)?;
-/// let count = machine.transport().at(now).locates();
+/// let id = machine.transport().at(now).locate_id();
 ///
-/// let mut locate = Locate::new(count, to, 2, now, Some(Samples::new(96_000)));
-/// locate.report(0, Some(count))?;
+/// let mut locate = Locate::new(id, to, 2, now, Some(Samples::new(96_000)));
+/// locate.report(0, Some(id))?;
 /// assert_eq!(locate.poll(now), None);
-/// locate.report(1, Some(count))?;
+/// locate.report(1, Some(id))?;
 /// assert_eq!(locate.poll(now), Some(Roll::Ready));
 /// machine.command(Command::Play { at: At::NextBlock }, now)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -67,7 +67,7 @@ pub struct NoSuchClip(pub usize);
 /// Make a new `Locate` for each seek.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Locate {
-    count: Locates,
+    id: LocateId,
     target: Beat,
     deadline: Option<Frame>,
     ready: Vec<bool>,
@@ -77,20 +77,20 @@ pub struct Locate {
 impl Locate {
     /// Creates a wait for `clips` clips at beat `target`, starting on frame `now`.
     ///
-    /// `count` is [`Transport::locates`](crate::Transport::locates) after the seek. `bound` is the
+    /// `id` is [`Transport::locate_id`](crate::Transport::locate_id) after the seek. `bound` is the
     /// time limit in frames, or `None` for no limit. No clip is ready yet.
     ///
     /// This allocates, and no other method does.
     #[must_use]
     pub fn new(
-        count: Locates,
+        id: LocateId,
         target: Beat,
         clips: usize,
         now: Frame,
         bound: Option<Samples>,
     ) -> Self {
         Self {
-            count,
+            id,
             target,
             deadline: bound.map(|bound| now + bound),
             ready: vec![false; clips],
@@ -98,10 +98,22 @@ impl Locate {
         }
     }
 
-    /// Returns the [`Locates`] count the clips are to get ready for.
+    /// Returns the [`LocateId`] of the move the clips are to get ready for.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroU64;
+    /// use tutti_timeline::{Locate, LocateId};
+    /// use tutti_units::{Beat, Frame};
+    ///
+    /// let id = LocateId::new(NonZeroU64::MIN);
+    /// let locate = Locate::new(id, Beat::ZERO, 1, Frame::ZERO, None);
+    /// assert_eq!(locate.id(), id);
+    /// ```
     #[must_use]
-    pub fn count(&self) -> Locates {
-        self.count
+    pub fn id(&self) -> LocateId {
+        self.id
     }
 
     /// Returns the beat being moved to.
@@ -124,7 +136,7 @@ impl Locate {
 
     /// Records which seek clip number `clip` is ready for.
     ///
-    /// `prepared` is the count the clip is ready for, or `None` if it is ready for none. Only the
+    /// `prepared` is the id the clip is ready for, or `None` if it is ready for none. Only the
     /// last report of a clip counts, so a clip that has to prepare again is waited for again. Clips
     /// are numbered from 0.
     ///
@@ -134,21 +146,23 @@ impl Locate {
     ///
     /// # Examples
     ///
-    /// A count from an earlier seek does not make a clip ready:
+    /// An id from an earlier seek does not make a clip ready:
     ///
     /// ```
-    /// use tutti_timeline::{Locate, Locates, NoSuchClip};
+    /// use core::num::NonZeroU64;
+    /// use tutti_timeline::{Locate, LocateId, NoSuchClip};
     /// use tutti_units::{Beat, Frame};
     ///
-    /// let mut locate = Locate::new(Locates::new(2), Beat::ZERO, 1, Frame::ZERO, None);
-    /// locate.report(0, Some(Locates::new(1)))?;
+    /// let id = |id| LocateId::new(NonZeroU64::new(id).unwrap());
+    /// let mut locate = Locate::new(id(2), Beat::ZERO, 1, Frame::ZERO, None);
+    /// locate.report(0, Some(id(1)))?;
     /// assert_eq!(locate.waiting(), 1);
     /// assert_eq!(locate.report(1, None), Err(NoSuchClip(1)));
     /// # Ok::<(), NoSuchClip>(())
     /// ```
-    pub fn report(&mut self, clip: usize, prepared: Option<Locates>) -> Result<(), NoSuchClip> {
+    pub fn report(&mut self, clip: usize, prepared: Option<LocateId>) -> Result<(), NoSuchClip> {
         let ready = self.ready.get_mut(clip).ok_or(NoSuchClip(clip))?;
-        let now = prepared == Some(self.count);
+        let now = prepared == Some(self.id);
         match (*ready, now) {
             (false, true) => self.waiting -= 1,
             (true, false) => self.waiting += 1,
@@ -165,11 +179,13 @@ impl Locate {
     /// With a limit of 100 frames and a clip that never reports:
     ///
     /// ```
-    /// use tutti_timeline::{Locate, Locates, Roll};
+    /// use core::num::NonZeroU64;
+    /// use tutti_timeline::{Locate, LocateId, Roll};
     /// use tutti_units::{Beat, Frame, Samples};
     ///
     /// let limit = Some(Samples::new(100));
-    /// let locate = Locate::new(Locates::new(1), Beat::ZERO, 1, Frame::ZERO, limit);
+    /// let id = LocateId::new(NonZeroU64::MIN);
+    /// let locate = Locate::new(id, Beat::ZERO, 1, Frame::ZERO, limit);
     /// assert_eq!(locate.poll(Frame::new(99)), None);
     /// assert_eq!(locate.poll(Frame::new(100)), Some(Roll::BoundPassed));
     /// ```

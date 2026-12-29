@@ -1,7 +1,7 @@
 //! Following the song through a range of beats.
 
 use crate::loop_region::LoopRegion;
-use crate::transport::{Locates, Playback, Transport};
+use crate::transport::{LocateId, Playback, Transport};
 use core::iter::FusedIterator;
 use core::ops::{Bound, Range, RangeBounds};
 use tutti_units::{Beat, Frame, Samples};
@@ -66,7 +66,7 @@ pub struct BeatRangeTracker {
     begins_on: Option<Frame>,
     /// The frame the last pass reached the end on: only a jump there begins another.
     reached_on: Option<Frame>,
-    locates: Option<Locates>,
+    locate_id: Option<LocateId>,
     /// The loop of the newest transport followed, which wraps before a change on a frame.
     loop_region: Option<LoopRegion>,
     /// The frame after the newest one followed.
@@ -148,7 +148,7 @@ impl BeatRangeTracker {
             has_begun: false,
             begins_on: None,
             reached_on: None,
-            locates: None,
+            locate_id: None,
             loop_region: None,
             next_frame: None,
         }
@@ -413,9 +413,9 @@ impl Iterator for Passes<'_> {
                     (until, self.next) = (frame, next);
                 }
                 self.piece = Some((transport, until));
-                let locates = transport.locates();
-                let last = self.tracker.locates.replace(locates);
-                self.moved = last.filter(|last| *last != locates).map(|_| self.cursor);
+                let locate_id = transport.locate_id();
+                let last = self.tracker.locate_id.replace(locate_id);
+                self.moved = last.filter(|last| *last != locate_id).map(|_| self.cursor);
                 self.from = self.cursor;
                 let region = transport.loop_region();
                 self.loop_before = core::mem::replace(&mut self.tracker.loop_region, region);

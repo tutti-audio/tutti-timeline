@@ -19,6 +19,7 @@ mod machine;
 mod meter;
 mod no_alloc;
 mod order;
+mod plan;
 mod queued;
 mod random;
 mod ranges;

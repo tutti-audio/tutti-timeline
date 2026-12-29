@@ -126,24 +126,24 @@ fn the_order_stays_after_an_advance() {
 }
 
 #[test]
-fn a_command_given_after_a_release_comes_no_earlier() {
+fn a_command_given_after_a_postpone_comes_no_earlier() {
     let mut machine = rolling();
     let stop = give(&mut machine, pause(At::NextBlock), 1_000);
-    assert!(machine.hold(frame(1_000)).release(frame(6_000)).is_some());
+    assert!(machine.postpone(frame(1_000), frame(6_000)).is_some());
     let start = give(&mut machine, play(At::NextBlock), 2_000);
     assert_eq!(machine.command_frame(stop), Some(frame(6_000)));
     assert_eq!(machine.command_frame(start), Some(frame(6_000)));
 }
 
-/// What a hold leaves in place, readers may have computed: it does not move.
+/// What a postpone leaves in place, readers may have computed: it does not move.
 #[test]
-fn a_release_moves_nothing_that_was_not_held() {
+fn a_postpone_moves_nothing_computed() {
     let mut machine = rolling();
-    let held = give(&mut machine, seek(8.0, At::Frame(frame(4_000))), 100);
+    let moved = give(&mut machine, seek(8.0, At::Frame(frame(4_000))), 100);
     let left = give(&mut machine, pause(At::NextBlock), 100);
-    machine.hold(frame(500)).release(frame(6_000));
+    machine.postpone(frame(500), frame(6_000));
     assert_eq!(machine.command_frame(left), Some(frame(100)));
-    assert_eq!(machine.command_frame(held), Some(frame(6_000)));
+    assert_eq!(machine.command_frame(moved), Some(frame(6_000)));
 }
 
 /// The play lands on the frame of the stop that waits, after it, so the stop cannot undo it.
@@ -205,7 +205,7 @@ fn is_cancelled_by_a_stop(command: &Modelled, waiting: &[Modelled]) -> bool {
 }
 
 /// Plays and stops, for the next block or a frame, given with frames that go up and down, among
-/// advances, holds and cancelling: the commands end as a plain list says.
+/// advances, postpones and cancelling: the commands end as a plain list says.
 #[test]
 fn random_commands_end_in_the_order_a_list_gives() {
     for seed in 1..3_000_u64 {
@@ -237,21 +237,21 @@ fn random_commands_end_in_the_order_a_list_gives() {
                     });
                 }
                 3 => {
-                    let reached = now + below(600);
-                    let from = reached + below(900);
-                    machine.hold(frame(reached)).release(frame(from));
-                    // A play that a stop cancels before `reached` is not held.
-                    let is_held: Vec<bool> = waiting
+                    let computed = now + below(600);
+                    let to = computed + below(900);
+                    machine.postpone(frame(computed), frame(to));
+                    floor = floor.max(to);
+                    // A play that a stop cancels before `computed` does not move.
+                    let moves: Vec<bool> = waiting
                         .iter()
                         .map(|c| {
                             let mut after = waiting.iter().skip_while(|o| o.id != c.id).skip(1);
-                            let is_gone = c.plays && after.any(|o| !o.plays && o.due() < reached);
-                            c.due() >= reached && !is_gone
+                            let is_gone = c.plays && after.any(|o| !o.plays && o.due() < computed);
+                            c.due() >= computed && !is_gone
                         })
                         .collect();
-                    for (command, _) in waiting.iter_mut().zip(is_held).filter(|(_, held)| *held) {
-                        command.from = command.from.max(from);
-                        floor = floor.max(command.from);
+                    for (command, _) in waiting.iter_mut().zip(moves).filter(|(_, moves)| *moves) {
+                        command.from = command.from.max(to);
                     }
                 }
                 4 if !waiting.is_empty() => {
