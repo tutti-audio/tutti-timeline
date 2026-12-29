@@ -57,20 +57,10 @@ use tutti_units::{Beat, Frame, Samples};
 /// Frames that do not follow on from the last ones end a pass too, with [`PassEnd::Missed`].
 #[derive(Clone, Debug)]
 pub struct BeatRangeTracker {
-    start: Option<Beat>,
-    end: Option<Beat>,
-    /// Inside a pass, and the first frame a jump or the end can end it on.
-    ends_from: Option<Frame>,
-    has_begun: bool,
-    /// The start beat is reached on this frame, which the next span begins with.
-    begins_on: Option<Frame>,
-    /// The frame the last pass reached the end on: only a jump there begins another.
-    reached_on: Option<Frame>,
-    locate_id: Option<LocateId>,
-    /// The loop of the newest transport followed, which wraps before a change on a frame.
-    loop_region: Option<LoopRegion>,
-    /// The frame after the newest one followed.
-    next_frame: Option<Frame>,
+    beats: Beats,
+    state: State,
+    /// What was followed last, or `None` before any frame.
+    edge: Option<Edge>,
 }
 
 /// The start or the end of one time through a range of beats, from
@@ -137,21 +127,11 @@ impl BeatRangeTracker {
             .flatten()
             .all(|beat| beat.get().is_finite());
         let is_empty = start.zip(end).is_some_and(|(start, end)| start >= end);
-        (is_finite && !is_empty).then_some(Self::outside(start, end))
-    }
-
-    fn outside(start: Option<Beat>, end: Option<Beat>) -> Self {
-        Self {
-            start,
-            end,
-            ends_from: None,
-            has_begun: false,
-            begins_on: None,
-            reached_on: None,
-            locate_id: None,
-            loop_region: None,
-            next_frame: None,
-        }
+        (is_finite && !is_empty).then_some(Self {
+            beats: Beats { start, end },
+            state: State::NEW,
+            edge: None,
+        })
     }
 
     /// Makes the tracker as it was when it was created, with its range.
@@ -179,19 +159,19 @@ impl BeatRangeTracker {
     /// # Ok::<(), tutti_timeline::NotFinite>(())
     /// ```
     pub fn reset(&mut self) {
-        *self = Self::outside(self.start, self.end);
+        (self.state, self.edge) = (State::NEW, None);
     }
 
     /// Returns the beat the range starts on, or `None` if it has no start.
     #[must_use]
     pub fn start(&self) -> Option<Beat> {
-        self.start
+        self.beats.start
     }
 
     /// Returns the beat the range ends on, or `None` if it has no end.
     #[must_use]
     pub fn end(&self) -> Option<Beat> {
-        self.end
+        self.beats.end
     }
 
     /// Follows the song over `frames` and returns the passes that begin and end in them.
@@ -240,23 +220,30 @@ impl BeatRangeTracker {
     /// ```
     pub fn follow<'a>(&'a mut self, transport: &'a Transport, frames: Range<Frame>) -> Passes<'a> {
         let mut missed = None;
+        // Frames that are none say nothing of where the next ones start.
         if !frames.is_empty() {
-            let expected = self.next_frame.replace(frames.end);
-            if let Some(expected) = expected.filter(|expected| *expected != frames.start) {
-                missed = self.is_inside().then_some(expected);
+            match &mut self.edge {
+                Some(edge) => {
+                    if edge.next_frame != frames.start {
+                        (self.state, missed) = self.state.miss(edge.next_frame);
+                    }
+                    edge.next_frame = frames.end;
+                }
+                None => self.edge = Some(Edge::new(transport.at(frames.start), frames.end)),
             }
         }
         Passes {
+            beats: self.beats,
+            state: &mut self.state,
             missed,
-            is_reached: false,
-            from: frames.start,
-            tracker: self,
-            next: transport,
-            piece: None,
-            cursor: frames.start,
-            end: frames.end,
-            moved: None,
-            loop_before: None,
+            left: None,
+            stretches: Stretches {
+                edge: self.edge.as_mut(),
+                next: transport,
+                piece: None,
+                cursor: frames.start,
+                end: frames.end,
+            },
         }
     }
 
@@ -285,67 +272,138 @@ impl BeatRangeTracker {
     /// ```
     #[must_use]
     pub fn is_inside(&self) -> bool {
-        self.ends_from.is_some()
+        matches!(self.state, State::Inside { .. })
     }
+}
 
-    fn is_before_end(&self, beat: Beat) -> bool {
-        self.end.is_none_or(|end| beat < end)
-    }
+/// What the stretches of one span need of the frames before it.
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    /// The frame after the newest one given.
+    next_frame: Frame,
+    /// The id of the last move of the newest transport followed. It stays across frames that are
+    /// left out, so a move made in them is still a move.
+    locate_id: LocateId,
+    /// The loop of the newest transport followed, which is the one that wraps on the frame the
+    /// next transport takes its place.
+    loop_region: Option<LoopRegion>,
+}
 
-    /// The first frame from `from` on which a pass begins, up to and with `end`.
-    fn find_start(
-        &self,
-        transport: &Transport,
-        from: Frame,
-        end: Frame,
-        moved: Option<Frame>,
-    ) -> Option<Frame> {
-        let Playback::Playing { since, .. } = transport.playback() else {
-            return None;
-        };
-        // Past the end of the range, a jump can lead back into it.
-        let jumps = |from| transport.jumps_between(from, end).frames().first().copied();
-        let is_jump = |frame| has_jump(transport, frame);
-        let after_last = |frame| self.reached_on != Some(frame) || is_jump(frame);
-        // The first frame, of `first` and the jumps after it, that `is_start` takes.
-        let search = |first: Frame, is_start: &dyn Fn(Frame) -> bool| {
-            let mut frame = Some(first);
-            while let Some(at) = frame.filter(|at| *at < end) {
-                if is_start(at) {
-                    return Some(at);
-                }
-                frame = jumps(at + Samples::new(1));
-            }
-            None
-        };
-        let Some(start) = self.start else {
-            return search(since.max(from), &|at| {
-                after_last(at) && self.is_before_end(transport.position_at(at).beat)
-            });
-        };
-        let reach = |from| {
-            let frame = transport.next_frame_at(start, from);
-            frame.filter(|frame| *frame <= end)
-        };
-        let reached = if self.begins_on == Some(from) && !is_jump(from) {
-            Some(from)
-        } else {
-            match reach(from) {
-                Some(frame) if !after_last(frame) => reach(frame + Samples::new(1)),
-                frame => frame,
-            }
-        };
-        // A later lap of a loop need not pass the start to be inside the range.
-        let lap = self.has_begun.then(|| {
-            search(from, &|at| {
-                let beat = transport.position_at(at).beat;
-                is_jump(at) && moved != Some(at) && beat >= start && self.is_before_end(beat)
-            })
-        });
-        match (reached, lap.flatten()) {
-            (Some(reached), Some(lap)) => Some(reached.min(lap)),
-            (reached, lap) => reached.or(lap),
+impl Edge {
+    /// Before the first frame: `transport` has moved nothing and follows no other loop.
+    fn new(transport: &Transport, next_frame: Frame) -> Self {
+        Self {
+            next_frame,
+            locate_id: transport.locate_id(),
+            loop_region: transport.loop_region(),
         }
+    }
+}
+
+/// How the song comes to the first frame of a [`Stretch`].
+#[derive(Clone, Copy, Debug)]
+enum Begins {
+    /// It plays on: there is no jump.
+    PlayingOn,
+    /// A loop takes it back. `region_end` is where the loop that wrapped ends.
+    Wrapped { region_end: Option<Beat> },
+    /// Something asked for takes it elsewhere while it plays.
+    Moved,
+    /// It does not play.
+    Stopped,
+}
+
+/// Frames in which playing goes on without a jump, under one transport.
+#[derive(Clone, Debug)]
+struct Stretch<'a> {
+    transport: &'a Transport,
+    /// Empty only in what is left after a pass began on the last frame.
+    frames: Range<Frame>,
+    begins: Begins,
+    /// Whether the song under `transport` jumps on `frames.end`, the frame after these.
+    wraps_after: bool,
+}
+
+impl Stretch<'_> {
+    /// What is left of these frames from `frame` on, which playing comes to without a jump.
+    fn playing_on_from(self, frame: Frame) -> Self {
+        Self {
+            frames: frame..self.frames.end,
+            begins: Begins::PlayingOn,
+            ..self
+        }
+    }
+}
+
+/// Cuts a span of frames into its [`Stretch`]es, one at a time.
+#[derive(Debug)]
+struct Stretches<'a> {
+    /// `None` if no frame was ever given.
+    edge: Option<&'a mut Edge>,
+    /// The transport of the piece after this one.
+    next: &'a Transport,
+    /// The transport in force at `cursor`, and the frame the next one takes its place, while
+    /// part of the piece is left.
+    piece: Option<(&'a Transport, Frame)>,
+    cursor: Frame,
+    end: Frame,
+}
+
+impl<'a> Iterator for Stretches<'a> {
+    type Item = Stretch<'a>;
+
+    fn next(&mut self) -> Option<Stretch<'a>> {
+        let edge = self.edge.as_deref_mut()?;
+        let first = self.cursor;
+        if first >= self.end {
+            return None;
+        }
+        let (transport, until, begins) = match self.piece {
+            // A piece is cut only where a loop wraps.
+            Some((transport, until)) => {
+                let region_end = transport.loop_region().map(LoopRegion::end);
+                (transport, until, Begins::Wrapped { region_end })
+            }
+            None => {
+                let transport = self.next.at(first);
+                let mut until = self.end;
+                if let Some((frame, next)) = transport.next_change()
+                    && frame < self.end
+                {
+                    (until, self.next) = (frame, next);
+                }
+                let locate_id = transport.locate_id();
+                let is_moved = core::mem::replace(&mut edge.locate_id, locate_id) != locate_id;
+                let before = core::mem::replace(&mut edge.loop_region, transport.loop_region());
+                let begins = match transport.playback() {
+                    Playback::Stopped { .. } => Begins::Stopped,
+                    Playback::Playing { .. } if !has_jump(transport, first) => Begins::PlayingOn,
+                    Playback::Playing { .. } if is_moved => Begins::Moved,
+                    Playback::Playing { .. } => Begins::Wrapped {
+                        region_end: before.map(LoopRegion::end),
+                    },
+                };
+                (transport, until, begins)
+            }
+        };
+        let wrap = match begins {
+            Begins::Stopped => None,
+            // Only the first of the jumps left, so each costs the same.
+            _ => transport
+                .jumps_between(first + Samples::new(1), until)
+                .frames()
+                .first()
+                .copied(),
+        };
+        let end = wrap.unwrap_or(until);
+        self.piece = wrap.map(|_| (transport, until));
+        self.cursor = end;
+        Some(Stretch {
+            transport,
+            frames: first..end,
+            begins,
+            wraps_after: wrap.is_some() || has_jump(transport, until),
+        })
     }
 }
 
@@ -354,148 +412,250 @@ fn has_jump(transport: &Transport, frame: Frame) -> bool {
     transport.jumps_between(frame, next).total() > 0
 }
 
+/// What the tracker knows, while outside, of a frame it may still come to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Marked {
+    Nothing,
+    /// Playing got to the start beat on this frame, under the transport before it: a pass begins
+    /// there unless the song jumps or stops.
+    Start(Frame),
+    /// The last pass reached the end on this frame: only a jump there begins another.
+    End(Frame),
+}
+
+impl Marked {
+    fn without_start(self) -> Self {
+        match self {
+            Self::Start(_) => Self::Nothing,
+            other => other,
+        }
+    }
+}
+
+/// Where the tracker is after the frames followed so far.
+#[derive(Clone, Copy, Debug)]
+enum State {
+    Outside {
+        /// There was a pass, so a later lap may begin one past the start.
+        has_begun: bool,
+        marked: Marked,
+    },
+    Inside {
+        /// The frame the pass began on got to the end too. A pass takes one frame at least, so
+        /// it reaches the end on the next.
+        is_reached: bool,
+    },
+}
+
+impl State {
+    const NEW: Self = Self::Outside {
+        has_begun: false,
+        marked: Marked::Nothing,
+    };
+
+    /// Outside, after a pass that something other than its end beat ended.
+    const LEFT: Self = Self::Outside {
+        has_begun: true,
+        marked: Marked::Nothing,
+    };
+
+    /// The frames given do not start on `expected`, where the last ones ended.
+    fn miss(self, expected: Frame) -> (Self, Option<Pass>) {
+        match self {
+            Self::Inside { .. } => (Self::LEFT, Some(ended(expected, PassEnd::Missed))),
+            outside @ Self::Outside { .. } => (outside, None),
+        }
+    }
+}
+
+fn ended(frame: Frame, end: PassEnd) -> Pass {
+    Pass::Ended { frame, end }
+}
+
+/// The range of beats, which says what a stretch does to a tracker.
+#[derive(Clone, Copy, Debug)]
+struct Beats {
+    start: Option<Beat>,
+    end: Option<Beat>,
+}
+
+impl Beats {
+    /// Follows `stretch` as far as the first thing to say of it. Returns the state there, what
+    /// is said, and what is left of the stretch to follow from that state.
+    ///
+    /// | state   | the stretch begins | said, and why | left to follow |
+    /// |---------|--------------------|---------------|----------------|
+    /// | inside  | playing on         | Reached, on the first frame playing gets to the end beat, or on the frame after the stretch if a loop that ends on the end beat wraps there. Else nothing | from that frame on, playing on |
+    /// | inside  | with a wrap        | Reached if the loop that wrapped ends on the end beat, else Looped | all of it |
+    /// | inside  | with a move        | Moved | all of it |
+    /// | inside  | stopped            | Stopped | nothing |
+    /// | outside | playing on         | Began, on the frame playing gets to the start beat | from the frame after, playing on |
+    /// | outside | with a wrap        | Began, as for playing on, or on the first frame if there was a pass and it lands in the range | the same |
+    /// | outside | with a move        | Began, as for playing on: a move onto a frame is no lap, so past the start it begins none | the same |
+    /// | outside | stopped            | nothing | nothing |
+    ///
+    /// A pass ends on the first frame of a stretch that wraps, moves or stops. Frames left out
+    /// before a stretch are [`State::miss`].
+    ///
+    /// On equal frames:
+    ///
+    /// - Playing gets to the end beat on the frame after a stretch: that is Reached, whatever
+    ///   begins there. So a move, a stop or a wrap on that frame finds the tracker outside.
+    /// - Playing gets to the start beat there: the pass begins on it if the next stretch plays on
+    ///   ([`Marked::Start`]). If that one jumps, it says for itself where the song is.
+    /// - The frame that reached the end begins no pass unless the song jumps there
+    ///   ([`Marked::End`]).
+    /// - A pass takes one frame at least, though its end is reached on its first
+    ///   (`is_reached`).
+    fn follow<'a>(
+        self,
+        state: State,
+        stretch: Stretch<'a>,
+    ) -> (State, Option<Pass>, Option<Stretch<'a>>) {
+        let (first, after) = (stretch.frames.start, stretch.frames.end);
+        match (state, stretch.begins) {
+            (State::Inside { is_reached }, Begins::PlayingOn) => {
+                let reached = if is_reached {
+                    Some(first)
+                } else {
+                    self.find_end(&stretch)
+                };
+                let Some(frame) = reached else {
+                    return (State::Inside { is_reached }, None, None);
+                };
+                let marked = Marked::End(frame);
+                let state = State::Outside {
+                    has_begun: true,
+                    marked,
+                };
+                // The start can come round again after a pass that began where the stretch did.
+                let left = (frame < after).then(|| stretch.playing_on_from(frame));
+                (state, Some(ended(frame, PassEnd::Reached)), left)
+            }
+            (State::Inside { .. }, Begins::Wrapped { region_end }) => {
+                // The end of a loop is never played: the wrap stands for it.
+                let end = if region_end == self.end {
+                    PassEnd::Reached
+                } else {
+                    PassEnd::Looped
+                };
+                (State::LEFT, Some(ended(first, end)), Some(stretch))
+            }
+            (State::Inside { .. }, Begins::Moved) => (
+                State::LEFT,
+                Some(ended(first, PassEnd::Moved)),
+                Some(stretch),
+            ),
+            (State::Inside { .. }, Begins::Stopped) => {
+                (State::LEFT, Some(ended(first, PassEnd::Stopped)), None)
+            }
+            (State::Outside { has_begun, marked }, Begins::Stopped) => {
+                let marked = marked.without_start();
+                (State::Outside { has_begun, marked }, None, None)
+            }
+            (State::Outside { has_begun, marked }, _) => {
+                match self.find_start(has_begun, marked, &stretch) {
+                    Some(frame) if frame < after => {
+                        let is_reached = self.end.is_some_and(|end| {
+                            stretch.transport.position_at(frame).beat >= end
+                                || stretch.transport.next_frame_at(end, frame) == Some(frame)
+                        });
+                        let left = stretch.playing_on_from(frame + Samples::new(1));
+                        let state = State::Inside { is_reached };
+                        (state, Some(Pass::Began { frame }), Some(left))
+                    }
+                    found => {
+                        let marked = found.map_or(marked.without_start(), Marked::Start);
+                        (State::Outside { has_begun, marked }, None, None)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The frame of `stretch`, or the one after it, on which a pass that is inside reaches the
+    /// end.
+    fn find_end(self, stretch: &Stretch<'_>) -> Option<Frame> {
+        let (transport, after) = (stretch.transport, stretch.frames.end);
+        let played = self.end.and_then(|beat| {
+            let frame = transport.next_frame_at(beat, stretch.frames.start);
+            frame.filter(|frame| *frame <= after)
+        });
+        let loop_end = transport.loop_region().map(LoopRegion::end);
+        let wrapped = (stretch.wraps_after && loop_end == self.end).then_some(after);
+        played.or(wrapped)
+    }
+
+    /// The first frame of a playing `stretch`, or the one after it, on which a pass begins.
+    fn find_start(self, has_begun: bool, marked: Marked, stretch: &Stretch<'_>) -> Option<Frame> {
+        let transport = stretch.transport;
+        let Playback::Playing { since, .. } = transport.playback() else {
+            return None;
+        };
+        let (first, after) = (stretch.frames.start, stretch.frames.end);
+        let is_jumped_to = !matches!(stretch.begins, Begins::PlayingOn);
+        let is_jump =
+            |frame| (frame == first && is_jumped_to) || (frame == after && stretch.wraps_after);
+        let may_begin = |frame| marked != Marked::End(frame) || is_jump(frame);
+        let is_before_end = |beat| self.end.is_none_or(|end| beat < end);
+        let Some(start) = self.start else {
+            let frame = since.max(first);
+            let begins = frame < after
+                && may_begin(frame)
+                && is_before_end(transport.position_at(frame).beat);
+            return begins.then_some(frame);
+        };
+        // A later lap of a loop need not pass the start to be inside the range.
+        if has_begun && matches!(stretch.begins, Begins::Wrapped { .. }) {
+            let beat = transport.position_at(first).beat;
+            if beat >= start && is_before_end(beat) {
+                return Some(first);
+            }
+        }
+        if marked == Marked::Start(first) && !is_jumped_to {
+            return Some(first);
+        }
+        let reach = |from| {
+            let frame = transport.next_frame_at(start, from);
+            frame.filter(|frame| *frame <= after)
+        };
+        match reach(first) {
+            Some(frame) if !may_begin(frame) => reach(frame + Samples::new(1)),
+            frame => frame,
+        }
+    }
+}
+
 /// The passes of one span of frames, from [`BeatRangeTracker::follow`].
 #[derive(Debug)]
 #[must_use = "iterators are lazy, though dropping this one follows the whole span"]
 pub struct Passes<'a> {
-    tracker: &'a mut BeatRangeTracker,
-    /// The transport of the piece after this one.
-    next: &'a Transport,
-    /// The transport in force at `cursor`, and the frame the next one takes its place.
-    piece: Option<(&'a Transport, Frame)>,
-    cursor: Frame,
-    end: Frame,
-    /// The first frame of this piece.
-    from: Frame,
-    /// The frame of this piece on which the song was moved.
-    moved: Option<Frame>,
-    /// The loop in force before this piece.
-    loop_before: Option<LoopRegion>,
-    /// The first frame that was not followed, while inside a pass.
-    missed: Option<Frame>,
-    /// The end was reached by the frame the pass just begun is on, so it takes that frame and no
-    /// more.
-    is_reached: bool,
-}
-
-impl Passes<'_> {
-    /// Ends the pass the tracker is in on `frame`.
-    fn finish(&mut self, frame: Frame, end: PassEnd) -> Pass {
-        self.tracker.ends_from = None;
-        self.is_reached = false;
-        self.cursor = frame;
-        Pass::Ended { frame, end }
-    }
+    beats: Beats,
+    state: &'a mut State,
+    /// The end of a pass the tracker was in, if frames were left out before these.
+    missed: Option<Pass>,
+    /// What is left of the newest stretch.
+    left: Option<Stretch<'a>>,
+    stretches: Stretches<'a>,
 }
 
 impl Iterator for Passes<'_> {
     type Item = Pass;
 
     fn next(&mut self) -> Option<Pass> {
-        if let Some(frame) = self.missed.take() {
-            // `cursor` stays on the first frame given.
-            self.tracker.ends_from = None;
-            return Some(Pass::Ended {
-                frame,
-                end: PassEnd::Missed,
-            });
+        if let Some(pass) = self.missed.take() {
+            return Some(pass);
         }
         loop {
-            let Some((transport, until)) = self.piece else {
-                if self.cursor >= self.end {
-                    return None;
-                }
-                let transport = self.next.at(self.cursor);
-                let mut until = self.end;
-                if let Some((frame, next)) = transport.next_change()
-                    && frame < self.end
-                {
-                    (until, self.next) = (frame, next);
-                }
-                self.piece = Some((transport, until));
-                let locate_id = transport.locate_id();
-                let last = self.tracker.locate_id.replace(locate_id);
-                self.moved = last.filter(|last| *last != locate_id).map(|_| self.cursor);
-                self.from = self.cursor;
-                let region = transport.loop_region();
-                self.loop_before = core::mem::replace(&mut self.tracker.loop_region, region);
-                if matches!(transport.playback(), Playback::Stopped { .. }) {
-                    self.tracker.begins_on = None;
-                    if self.tracker.is_inside() {
-                        return Some(self.finish(self.cursor, PassEnd::Stopped));
-                    }
-                }
-                continue;
+            let stretch = match self.left.take() {
+                Some(stretch) => stretch,
+                None => self.stretches.next()?,
             };
-            let is_playing = matches!(transport.playback(), Playback::Playing { .. });
-            if is_playing && let Some(ends_from) = self.tracker.ends_from {
-                let ends_from = ends_from.max(self.cursor);
-                let jumped = transport.jumps_between(ends_from, until);
-                let jump = jumped.frames().first().copied();
-                // A change on this frame: the song got here under the transport before, which
-                // has said what was reached.
-                let changed = jump.filter(|jump| *jump == self.from);
-                // A loop that ends where the range does completes it on the frame it wraps, and
-                // what is queued for that frame does not take that back.
-                let region = transport.loop_region();
-                let wraps =
-                    region.map(LoopRegion::end) == self.tracker.end && has_jump(transport, until);
-                let reached = if self.is_reached {
-                    Some(ends_from)
-                } else {
-                    let end = self.tracker.end.and_then(|beat| {
-                        let frame = transport.next_frame_at(beat, ends_from);
-                        frame.filter(|frame| *frame <= until)
-                    });
-                    end.filter(|frame| Some(*frame) != changed)
-                };
-                let reached = reached.or((jump.is_none() && wraps).then_some(until));
-                match (reached, jump) {
-                    (Some(reached), jump) if jump.is_none_or(|jump| reached <= jump) => {
-                        self.tracker.reached_on = Some(reached);
-                        return Some(self.finish(reached, PassEnd::Reached));
-                    }
-                    (_, Some(jump)) => {
-                        // The end of a loop is never played: the wrap stands for it. What
-                        // wraps is what was in force up to the frame.
-                        let region = match changed {
-                            Some(_) => self.loop_before,
-                            None => region,
-                        };
-                        let end = if self.moved == Some(jump) {
-                            PassEnd::Moved
-                        } else if region.map(LoopRegion::end) == self.tracker.end {
-                            PassEnd::Reached
-                        } else {
-                            PassEnd::Looped
-                        };
-                        return Some(self.finish(jump, end));
-                    }
-                    _ => {}
-                }
-            } else if is_playing {
-                let tracker = &mut *self.tracker;
-                let found = tracker.find_start(transport, self.cursor, until, self.moved);
-                tracker.begins_on = None;
-                match found {
-                    Some(frame) if frame < until => {
-                        tracker.ends_from = Some(frame + Samples::new(1));
-                        // A pass takes one frame at least, though its end is on the first.
-                        self.is_reached = tracker.end.is_some_and(|end| {
-                            transport.position_at(frame).beat >= end
-                                || transport.next_frame_at(end, frame) == Some(frame)
-                        });
-                        tracker.has_begun = true;
-                        tracker.reached_on = None;
-                        self.cursor = frame;
-                        return Some(Pass::Began { frame });
-                    }
-                    // A change on this frame can move the song before it gets there.
-                    found => tracker.begins_on = found,
-                }
+            let (state, said, left) = self.beats.follow(*self.state, stretch);
+            (*self.state, self.left) = (state, left);
+            if said.is_some() {
+                return said;
             }
-            self.piece = None;
-            self.cursor = until;
         }
     }
 }
