@@ -45,7 +45,9 @@ pub enum StopMode {
     Pause,
     /// Goes back to the beat that playing last started from.
     ///
-    /// A [`Command::Play`] while already playing does not move that beat.
+    /// A [`Command::Play`] while already playing does not move that beat, and neither does a
+    /// [`Command::Seek`] while playing. A seek on the very frame that playing starts on does: the
+    /// song then starts from where the seek goes, whichever of the two you gave first.
     ReturnToStart,
 }
 

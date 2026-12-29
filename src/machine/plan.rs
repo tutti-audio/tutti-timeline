@@ -235,6 +235,10 @@ impl Song {
                     stopped(to)
                 };
                 transport.change(now, playback, true);
+                // On the frame play begins on, nothing has played from the old beat.
+                if is_playing && transport.roll_frame() == Some(now) {
+                    song.play_start = to;
+                }
             }
             &Command::Loop { region, .. } => {
                 if region == transport.loop_region() {

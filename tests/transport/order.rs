@@ -3,7 +3,7 @@
 
 use crate::common::*;
 use tutti_timeline::{
-    At, Command, CommandId, CommandResult, Machine, PlayState, StopMode, Transport,
+    At, Command, CommandId, CommandResult, Machine, PlayState, Playback, StopMode, Transport,
 };
 use tutti_units::Frame;
 
@@ -305,4 +305,81 @@ fn random_commands_end_in_the_order_a_list_gives() {
             }
         }
     }
+}
+
+/// The orders of `commands`.
+fn orders(commands: &[Command]) -> Vec<Vec<Command>> {
+    if commands.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut orders = Vec::new();
+    for (index, first) in commands.iter().enumerate() {
+        let mut rest = commands.to_vec();
+        rest.remove(index);
+        for mut order in self::orders(&rest) {
+            order.insert(0, first.clone());
+            orders.push(order);
+        }
+    }
+    orders
+}
+
+/// A play, a seek, a loop and a tempo on one frame make one start, whatever order they are given
+/// in: the song plays from the seek's beat, which is one jump, and a stop goes back to it.
+#[test]
+fn the_order_of_a_start_on_one_frame_changes_nothing() {
+    let start = frame(5_000);
+    let at = At::Frame(start);
+    let commands = [
+        play(at),
+        seek(8.0, at),
+        Command::Loop {
+            region: Some(region(6.0, 12.0)),
+            at,
+        },
+        Command::Tempo {
+            map: tempo(90.0),
+            at,
+        },
+    ];
+    for order in orders(&commands) {
+        let mut machine = still();
+        for command in &order {
+            give(&mut machine, command.clone(), 0);
+        }
+        machine.advance(start);
+        let song = machine.transport();
+        let from_seek = Playback::Playing {
+            since: start,
+            from: beat(8.0),
+        };
+        assert_eq!(song.playback(), from_seek, "{order:?}");
+        assert_eq!(song.roll_frame(), Some(start), "{order:?}");
+        let jumped = song.jumps_between(start, frame(5_001));
+        assert_eq!(jumped.frames(), [start], "{order:?}");
+        let mode = StopMode::ReturnToStart;
+        let stop = Command::Stop {
+            at: At::NextBlock,
+            mode,
+        };
+        give(&mut machine, stop, 9_000);
+        machine.advance(frame(9_000));
+        let back = Playback::Stopped { beat: beat(8.0) };
+        assert_eq!(machine.transport().playback(), back, "{order:?}");
+    }
+}
+
+/// A seek on a later frame leaves the beat a stop goes back to: the song has played from it.
+#[test]
+fn a_seek_after_the_start_does_not_move_the_start() {
+    let mut machine = still();
+    give(&mut machine, seek(2.0, At::NextBlock), 0);
+    give(&mut machine, play(At::NextBlock), 0);
+    give(&mut machine, seek(8.0, At::Frame(frame(1))), 0);
+    let mode = StopMode::ReturnToStart;
+    let at = At::Frame(frame(9_000));
+    give(&mut machine, Command::Stop { at, mode }, 0);
+    machine.advance(frame(9_000));
+    let back = Playback::Stopped { beat: beat(2.0) };
+    assert_eq!(machine.transport().playback(), back);
 }
