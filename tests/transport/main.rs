@@ -9,6 +9,7 @@ mod common;
 mod asking;
 mod bar;
 mod cancel;
+mod far;
 mod finished;
 mod grid;
 mod history;

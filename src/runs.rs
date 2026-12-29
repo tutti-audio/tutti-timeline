@@ -306,7 +306,9 @@ impl<'a> Runs<'a> {
             _ => (anchor.from, 0.0),
         };
         if let Some(laps) = self.laps {
-            end = end.min(since.saturating_add(laps.wrap(wraps + 1)));
+            // Past 2^53 frames the rounding can put the next wrap on a frame that is over.
+            let wrap = since.saturating_add(laps.wrap(wraps + 1));
+            end = end.min(wrap.max(frame + 1));
         }
         let offset = (u as f64 - lap).max(0.0);
         let rate = self.transport.sample_rate().get();

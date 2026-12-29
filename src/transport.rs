@@ -317,6 +317,12 @@ pub struct NotFinite(pub Beat);
 ///
 /// A loop shorter than the largest block is refused ([`LoopTooShort`]), so one block holds at
 /// most one wrap.
+///
+/// # Far frames
+///
+/// Past frame 2^53, about 5900 years at 48 kHz, an `f64` does not tell one frame from the next.
+/// Positions there are rounded by more than a frame. Every call still returns, and a frame that is
+/// searched for is never before the one the search starts from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transport {
     tempo: Arc<TempoMap>,
@@ -1380,9 +1386,11 @@ impl Transport {
             u => laps.wraps(u - 1),
         };
         let (passed, reached) = (before(from), before(to));
-        jumped.total += reached - passed;
+        jumped.total += reached.saturating_sub(passed);
         for k in (passed + 1..=reached).take(LISTED) {
-            jumped.push(Frame::new(anchor.since.get().saturating_add(laps.wrap(k))));
+            let frame = Frame::new(anchor.since.get().saturating_add(laps.wrap(k)));
+            // Past 2^53 frames the rounding can put a wrap outside the span.
+            jumped.push(frame.clamp(from, Frame::new(to.get() - 1)));
         }
         jumped
     }
@@ -1613,6 +1621,7 @@ impl Transport {
                 n += 1;
             }
         }
-        Some(frame(in_lap(n)))
+        // Past 2^53 frames the rounding is more than the steps above make good.
+        Some(frame(in_lap(n).max(at_least)))
     }
 }
