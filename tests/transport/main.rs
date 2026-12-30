@@ -28,5 +28,6 @@ mod reading;
 mod runs;
 #[cfg(feature = "serde")]
 mod serde;
+mod steps;
 mod take_back;
 mod time_map;

@@ -21,7 +21,7 @@ pub(super) struct Song {
 #[derive(Clone, Debug)]
 pub(super) struct Waiting {
     pub(super) id: CommandId,
-    pub(super) command: Command,
+    pub(super) command: Arc<Command>,
     /// The first frame it can take effect on, from which its time is resolved.
     pub(super) earliest: Frame,
 }
@@ -31,6 +31,7 @@ pub(super) struct Waiting {
 pub(super) struct Step {
     pub(super) frame: Frame,
     pub(super) command: CommandId,
+    pub(super) queued_command: Arc<Command>,
     pub(super) result: CommandResult,
     /// The song after it: that of the step before, the same `Arc`, if it changes nothing.
     pub(super) song: Arc<Song>,
@@ -128,7 +129,8 @@ pub(super) fn plan(
             let Some(index) = left.iter().position(|waiting| waiting.id == id) else {
                 continue;
             };
-            let command = &left.remove(index).command;
+            let taken = left.remove(index);
+            let command = &*taken.command;
             if let Some(mut next) = song.after(command, frame) {
                 if next.transport.locate_id() != song.transport.locate_id() {
                     let beat = next.transport.stopped_beat();
@@ -139,6 +141,7 @@ pub(super) fn plan(
             steps.push(Step {
                 frame,
                 command: id,
+                queued_command: Arc::clone(&taken.command),
                 result: CommandResult::Applied { frame },
                 song: Arc::clone(&song),
                 is_late: due.passed || due.frame < frame,
@@ -146,11 +149,12 @@ pub(super) fn plan(
             if matches!(command, Command::Stop { .. }) {
                 left.retain(|waiting| {
                     let is_cancelled =
-                        waiting.id < id && matches!(waiting.command, Command::Play { .. });
+                        waiting.id < id && matches!(*waiting.command, Command::Play { .. });
                     if is_cancelled {
                         steps.push(Step {
                             frame,
                             command: waiting.id,
+                            queued_command: Arc::clone(&waiting.command),
                             result: CommandResult::Cancelled,
                             song: Arc::clone(&song),
                             is_late: false,

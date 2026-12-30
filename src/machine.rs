@@ -44,11 +44,16 @@ pub struct Cancelled<'a> {
     pub transport: Option<&'a Transport>,
 }
 
-/// What a command did or will do, from [`Machine::command_step`].
+/// What a command did or will do, from [`Machine::command_step`] or [`Machine::steps`].
 ///
-/// See [`Machine::command_step`] for an example.
+/// See [`Machine::steps`] for an example.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct CommandStep<'a> {
+    /// The number [`Machine::command`] gave the command.
+    pub id: CommandId,
+    /// The command.
+    pub command: &'a Command,
     /// The frame it took or takes effect on. For a command that a stop cancels, the frame of the
     /// stop.
     pub frame: Frame,
@@ -56,6 +61,18 @@ pub struct CommandStep<'a> {
     pub result: CommandResult,
     /// The transport after it, with nothing queued.
     pub transport: &'a Transport,
+}
+
+impl Step {
+    fn as_command_step(&self) -> CommandStep<'_> {
+        CommandStep {
+            id: self.command,
+            command: &self.queued_command,
+            frame: self.frame,
+            result: self.result,
+            transport: &self.song.transport,
+        }
+    }
 }
 
 /// Why a command is not accepted, whatever room the queue has.
@@ -480,11 +497,52 @@ impl Machine {
         } else {
             self.past.step(id)
         };
-        step.map(|step| CommandStep {
-            frame: step.frame,
-            result: step.result,
-            transport: &step.song.transport,
-        })
+        step.map(Step::as_command_step)
+    }
+
+    /// Returns every command that has a frame and that the machine knows of, in the order of their
+    /// frames.
+    ///
+    /// Use it to ask about commands without having kept their numbers, such as the newest stop.
+    /// For one command whose number you have, use [`command_step`](Self::command_step).
+    ///
+    /// First come the commands that are over, for as long as they are
+    /// [kept](Self::set_history_length), and those the last [`advance`](Self::advance) ended.
+    /// Then come those that wait, with what happens to them if nothing else is given, taken back
+    /// or postponed. A cancelled command is among them. One that was taken back is not, nor one
+    /// that waits without a frame, such as a command for a beat while the song is stopped.
+    ///
+    /// It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// Find the newest stop, from the end:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, StopMode, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// machine.command(Command::Play { at: At::NextBlock }, Frame::ZERO)?;
+    /// let stop = Command::Stop { at: At::Frame(Frame::new(500)), mode: StopMode::Pause };
+    /// let stop = machine.command(stop, Frame::ZERO)?.id;
+    ///
+    /// let newest = machine
+    ///     .steps()
+    ///     .rfind(|step| matches!(step.command, Command::Stop { .. }))
+    ///     .expect("a stop waits");
+    /// assert_eq!((newest.id, newest.frame), (stop, Frame::new(500)));
+    /// assert_eq!(machine.steps().count(), 2);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    pub fn steps(&self) -> impl DoubleEndedIterator<Item = CommandStep<'_>> {
+        let steps = self.past.steps().chain(self.steps.iter());
+        steps.map(Step::as_command_step)
     }
 
     /// Returns the frame that a command given now with `from` gets at the earliest.
@@ -988,10 +1046,10 @@ impl Machine {
         self.waiting
             .try_push(Waiting {
                 id,
-                command,
+                command: Arc::new(command),
                 earliest: from,
             })
-            .map_err(|full| CommandError::Full(full.element().command))?;
+            .map_err(|full| CommandError::Full(Arc::unwrap_or_clone(full.element().command)))?;
         self.next_id = id.next();
         self.floor = from;
         if is_tempo {
@@ -1311,7 +1369,7 @@ impl Machine {
             if chosen.contains(&waiting.id) {
                 commands.push(WaitingCommand {
                     id: waiting.id,
-                    command: waiting.command,
+                    command: Arc::unwrap_or_clone(waiting.command),
                 });
             } else {
                 self.waiting.push(waiting);
@@ -1336,7 +1394,7 @@ impl Machine {
         let mut waiting: Vec<Waiting> = self.waiting.to_vec();
         waiting.push(Waiting {
             id: self.next_id,
-            command: command.clone(),
+            command: Arc::new(command.clone()),
             earliest: from,
         });
         plan(&self.now, self.stepped, &waiting, &mut self.moves.clone())
@@ -1364,7 +1422,7 @@ impl Machine {
     /// Whether every loop and tempo map that could be in force together with `command`'s would
     /// leave the loop long enough.
     fn check_loops(&self, command: &Command) -> Result<(), LoopTooShort> {
-        let queued = self.waiting.iter().map(|w| &w.command);
+        let queued = self.waiting.iter().map(|w| &*w.command);
         match command {
             Command::Loop {
                 region: Some(region),
