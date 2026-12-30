@@ -441,9 +441,10 @@ const FREE: Anchor = Anchor {
 /// host counts as another one: after the two go different ways, they can give one number to two
 /// songs.
 ///
-/// Every transport you build has a number of its own, which no machine, host or other build has:
-/// with [`Transport::new`], and with [`with_playback`](Transport::with_playback) or
-/// [`with_loop`](Transport::with_loop) where they change something.
+/// Every transport you build has a number of its own: with [`Transport::new`], and with
+/// [`with_playback`](Transport::with_playback) or [`with_loop`](Transport::with_loop) where they
+/// change something. No machine or host gives that number, and no other build in the same program
+/// (where a `usize` has 32 bits, until 2^32 builds).
 ///
 /// # Examples
 ///
@@ -533,7 +534,8 @@ impl Transport {
     /// A [`HostTransport`](crate::HostTransport) makes a new one for each
     /// [change](Self::change_count) that the host reports.
     ///
-    /// A transport that you build has a number of its own.
+    /// A transport that you build with [`new`](Self::new), or change with a builder, has a number of
+    /// its own.
     ///
     /// Three snapshots have none. One cut by [`until`](Self::until) that left out something that
     /// waited is the first. The other two are songs that a machine keeps apart from its snapshot:
@@ -647,7 +649,7 @@ impl Transport {
     /// way to change a transport; this sets one up directly.
     ///
     /// If this changes something, what you get has a [revision](Self::revision) of its own. If it
-    /// changes nothing, it keeps the number.
+    /// changes nothing, it keeps the number, and gets one if it had none.
     ///
     /// # Errors
     ///
@@ -695,7 +697,7 @@ impl Transport {
     /// Queued changes are dropped.
     ///
     /// If this changes something, what you get has a [revision](Self::revision) of its own. If it
-    /// changes nothing, it keeps the number.
+    /// changes nothing, it keeps the number, and gets one if it had none.
     ///
     /// # Errors
     ///
