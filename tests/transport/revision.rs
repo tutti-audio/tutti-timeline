@@ -226,6 +226,10 @@ fn a_host_and_its_readers_number_the_same_songs_alike() {
     };
     let number = |host: &HostTransport| host.transport().revision().expect("a whole song");
     let fresh = number(&host);
+    // A host's first number is from its changes too, not one of a transport that was built.
+    reader.restore(&host.snapshot());
+    assert_eq!(number(&reader), fresh);
+    assert_eq!(number(&new()), fresh);
 
     assert!(host.update(frame(0), position(true, 96.0)));
     let rolling = number(&host);
