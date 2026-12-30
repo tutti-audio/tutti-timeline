@@ -173,6 +173,9 @@ impl HostTransport {
         let meter = self.set_meter(host.signature, bar_start);
         if moved || meter {
             self.transport.count_change(frame);
+        }
+        // A zeroed snapshot that was restored left no number: what the host says makes one.
+        if moved || meter || self.transport.revision().is_none() {
             self.transport.take_new_revision();
         }
         self.updated_at = frame;
@@ -416,9 +419,11 @@ impl Clone for HostTransport {
 /// The state of a [`HostTransport`] as plain data of a fixed size.
 ///
 /// It goes through anything that carries [`Pod`] (plain old data) values, such as a sequence
-/// lock: from the thread that [updates](HostTransport::update) a transport to one that
-/// [restores](HostTransport::restore) it. Only the same revision of this crate can read it, so do
-/// not save it to a file.
+/// lock: from the thread that [updates](HostTransport::update) a transport to one of the same
+/// program that [restores](HostTransport::restore) it. Only the same revision of this crate can
+/// read it, so do not save it to a file. Do not pass it to another process either: it carries the
+/// song's [`Revision`](crate::Revision), which only the program that made it keeps apart from
+/// others.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct HostSnapshot {

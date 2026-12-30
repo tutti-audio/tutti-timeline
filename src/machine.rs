@@ -6,7 +6,7 @@ mod tests;
 use crate::at::At;
 use crate::command::{Command, CommandError, CommandId, CommandResult, FinishedCommand};
 use crate::loop_region::LoopTooShort;
-use crate::transport::{Playback, Position, Transport};
+use crate::transport::{Playback, Position, Revision, Transport};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use arrayvec::ArrayVec;
@@ -1359,12 +1359,11 @@ impl Machine {
         let mut transport = snapshot(&self.now, &self.steps);
         // `==` does not compare revisions: a new one only where the song is another.
         let changed = transport != self.transport;
-        if changed {
-            transport.take_new_revision();
-            transport.set_revision(transport.revision());
+        transport.set_revision(if changed {
+            Revision::draw()
         } else {
-            transport.set_revision(self.transport.revision());
-        }
+            self.transport.revision()
+        });
         self.transport = transport;
         changed
     }

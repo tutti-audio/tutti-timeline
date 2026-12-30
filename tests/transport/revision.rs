@@ -1,6 +1,7 @@
 //! `Transport::revision`: one number for one edit of the song.
 
 use crate::common::*;
+use bytemuck::Zeroable;
 use std::collections::HashSet;
 use tutti_timeline::{
     At, Command, HostPosition, HostTransport, Machine, Playback, Revision, StopMode, Transport,
@@ -275,4 +276,17 @@ fn a_clone_of_a_machine_keeps_the_number_until_either_changes() {
     one.command(seek(1.0, At::NextBlock), frame(0)).unwrap();
     other.command(seek(2.0, At::NextBlock), frame(0)).unwrap();
     assert_ne!(revision(&one), revision(&other));
+}
+
+#[test]
+fn a_zeroed_snapshot_has_no_number() {
+    let mut host = HostTransport::new(RATE, BLOCK);
+    host.restore(&Zeroable::zeroed());
+    assert_eq!(host.transport().revision(), None, "nothing was published");
+    assert_eq!(host.clone().transport().revision(), None);
+    host.update(frame(0), HostPosition::default());
+    assert!(
+        host.transport().revision().is_some(),
+        "the host was heard of"
+    );
 }

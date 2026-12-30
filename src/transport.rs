@@ -438,13 +438,14 @@ const FREE: Anchor = Anchor {
 ///
 /// Two transports have the same number only if they are of the same [`Machine`](crate::Machine) or
 /// the same [`HostTransport`](crate::HostTransport), or come from the same transport you built, and
-/// no change of the song lies between them. So numbers of different machines can be compared:
-/// they are never equal by chance. A clone of a machine or a host, and a host that
+/// no change of the song lies between them. So numbers of different machines in one program can
+/// be compared: they are never equal by chance. A clone of a machine or a host, and a host that
 /// [restored](crate::HostTransport::restore) another's snapshot, has the other's number until
 /// either song changes, and each then makes its own.
 ///
-/// The numbers are drawn from one count for the whole program. It is a `usize`, so where that has
-/// 32 bits a number comes round after 2^32 others have been drawn.
+/// The numbers are drawn from one count in each program. A snapshot restored from another process
+/// has that process's number, which can equal one drawn here for another song. The count is a
+/// `usize`, so where that has 32 bits a number comes round after 2^32 others have been drawn.
 ///
 /// # Examples
 ///
@@ -469,12 +470,8 @@ const FREE: Anchor = Anchor {
 pub struct Revision(NonZeroU64);
 
 impl Revision {
-    /// The number of the song in a zeroed [`HostSnapshot`](crate::HostSnapshot), which no call
-    /// of [`draw`](Self::draw) returns.
-    const OF_ZEROS: Self = Self(NonZeroU64::MIN);
-
     /// Returns a number that no other call returns. Its top bit is set, so it is never 0.
-    fn draw() -> Option<Self> {
+    pub(crate) fn draw() -> Option<Self> {
         // `AtomicUsize`, as not every target has 64 bits: with 32, the numbers come round after
         // 2^32 calls.
         static DRAWN: AtomicUsize = AtomicUsize::new(0);
@@ -530,11 +527,12 @@ impl Transport {
     /// A transport that you build with [`new`](Self::new), or change with a builder, has a number of
     /// its own.
     ///
-    /// Three snapshots have none. One cut by [`until`](Self::until) that left out something that
+    /// Some snapshots have none. One cut by [`until`](Self::until) that left out something that
     /// waited is the first. The other two are songs that a machine keeps apart from its snapshot:
     /// the transport of a [`CommandStep`](crate::CommandStep), and the one that
     /// [`Machine::transport_at`](crate::Machine::transport_at) returns for a frame before the last
-    /// change.
+    /// change. The last is that of a host that [restored](crate::HostTransport::restore) a zeroed
+    /// snapshot, of which nothing is known.
     ///
     /// `==` does not compare revisions.
     ///
@@ -1687,7 +1685,7 @@ impl Transport {
     }
 
     /// Puts `playback` in force with the counts of the transport `counts` are of, and with its
-    /// revision, `revision`: 0 where the counts are zeroed.
+    /// revision, `revision`: 0 for none.
     pub(crate) fn restore(&mut self, playback: Playback, counts: Counts, revision: u64) {
         let known = |bit: u64, frame: u64| (counts.known & bit != 0).then_some(Frame::new(frame));
         self.playback = playback;
@@ -1699,9 +1697,7 @@ impl Transport {
         self.rolled_at = known(Counts::ROLLED, counts.rolled_at);
         self.last_change = known(Counts::CHANGED, counts.last_change_at)
             .map(|frame| (frame, counts.changes_before_last));
-        self.revision = UncomparedRevision(Some(
-            NonZeroU64::new(revision).map_or(Revision::OF_ZEROS, Revision),
-        ));
+        self.revision = UncomparedRevision(NonZeroU64::new(revision).map(Revision));
     }
 
     pub(crate) fn stopped_beat(&self) -> Beat {
