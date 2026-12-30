@@ -173,6 +173,7 @@ impl HostTransport {
         let meter = self.set_meter(host.signature, bar_start);
         if moved || meter {
             self.transport.count_change(frame);
+            self.transport.take_revision_from_change_count();
         }
         self.updated_at = frame;
         moved || meter

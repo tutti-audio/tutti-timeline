@@ -267,11 +267,16 @@ impl Machine {
             Playback::Stopped { beat } => (Frame::ZERO, beat),
             Playback::Playing { since, from, .. } => (since, from),
         };
-        // A new machine has nothing queued.
+        // A new machine has nothing queued, so what it starts from is a whole song, also if the
+        // snapshot given was cut and had no revision.
         transport.set_next(None);
+        transport.take_revision_from_change_count();
         let moves = Moves::new(transport.locate_id());
+        // Only the machine's snapshot has a revision, not the songs it keeps.
+        let mut song = transport.clone();
+        song.set_revision(None);
         let now = Arc::new(Song {
-            transport: transport.clone(),
+            transport: song,
             play_start,
         });
         Self {
@@ -1149,8 +1154,10 @@ impl Machine {
         self.open = self.open.max(now);
         self.past.forget_old(self.open, self.finished.len());
         self.moves.keep(&self.waiting);
-        // What is left of the plan is what was after what has been moved.
-        let transport = snapshot(&self.now, &self.steps);
+        // What is left of the plan is what was after what has been moved. A command that comes due
+        // is no edit, so the revision stays.
+        let mut transport = snapshot(&self.now, &self.steps);
+        transport.set_revision(self.transport.revision());
         let changed = transport != self.transport;
         self.transport = transport;
         changed.then_some(&self.transport)
@@ -1349,8 +1356,15 @@ impl Machine {
     fn replan(&mut self) -> bool {
         self.moves.keep(&self.waiting);
         self.steps = plan(&self.now, self.stepped, &self.waiting, &mut self.moves);
-        let transport = snapshot(&self.now, &self.steps);
+        let mut transport = snapshot(&self.now, &self.steps);
+        // `==` does not compare revisions: a new one only where the song is another.
         let changed = transport != self.transport;
+        let revision = self.transport.revision();
+        transport.set_revision(revision.map(
+            |revision| {
+                if changed { revision.next() } else { revision }
+            },
+        ));
         self.transport = transport;
         changed
     }

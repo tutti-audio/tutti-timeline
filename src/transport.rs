@@ -343,6 +343,7 @@ pub struct Transport {
     /// The frame of the last of them, and how many came on frames before it.
     last_change: Option<(Frame, u64)>,
     next: Option<Arc<Change>>,
+    revision: UncomparedRevision,
 }
 
 /// What a transport has counted, as plain data.
@@ -429,7 +430,149 @@ const FREE: Anchor = Anchor {
     region: None,
 };
 
+/// A number that tells one edit of the song from another, from [`Transport::revision`].
+///
+/// Keep it with something you work out from a [`Transport`], such as which part of a file to read.
+/// While the number is the same, the song is the same, and what you worked out still holds.
+///
+/// Compare numbers only between the snapshots of one source: one [`Machine`](crate::Machine), one
+/// [`HostTransport`](crate::HostTransport) and those restored from it, or one transport you built.
+///
+/// Two sources can give one number to two songs. Each transport you build, with [`Transport::new`],
+/// [`with_playback`](Transport::with_playback) or [`with_loop`](Transport::with_loop), is a source
+/// of its own. If you keep a number, take your snapshots from one source.
+///
+/// # Examples
+///
+/// A seek is a new revision:
+///
+/// ```
+/// use tutti_timeline::{At, Command, Machine, Transport};
+/// use tutti_units::{Beat, Frame};
+/// # use tutti_music::MeterMap;
+/// # use tutti_tempo::TempoMap;
+/// # use tutti_units::{Bpm, SampleRate, Samples};
+/// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+/// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+///
+/// let mut machine = Machine::new(transport);
+/// let before = machine.transport().revision();
+/// machine.command(Command::Seek { to: Beat::new(8.0), at: At::NextBlock }, Frame::ZERO)?;
+/// assert_ne!(machine.transport().revision(), before);
+/// # Ok::<(), tutti_timeline::CommandError>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Revision(NonZeroU64);
+
+impl Revision {
+    /// Returns the revision of a transport with `changes` changes before it.
+    fn from_change_count(changes: u64) -> Option<Self> {
+        NonZeroU64::new(changes.saturating_add(1)).map(Self)
+    }
+
+    /// Returns the number, to keep where only an integer fits, such as an atomic.
+    ///
+    /// It is never 0, so 0 can stand for no revision.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_timeline::Transport;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let revision = transport.revision().expect("a whole song");
+    /// assert_ne!(revision.get(), 0);
+    /// ```
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    pub(crate) fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
+/// The revision of a snapshot, which is no part of the song: two snapshots that differ only in it
+/// are equal.
+#[derive(Clone, Copy, Debug)]
+struct UncomparedRevision(Option<Revision>);
+
+impl PartialEq for UncomparedRevision {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 impl Transport {
+    /// Returns which edit of the song this snapshot has, or `None` if it is not the whole song.
+    ///
+    /// Two snapshots with one number, from one source, are the same song at different times. A
+    /// [`Machine`](crate::Machine) makes a new number when a command, a cancellation or a
+    /// postponement changes what its snapshot plays. A queued command that comes due makes none,
+    /// and the snapshots queued in this one, which [`at`](Self::at) returns, have the same number.
+    ///
+    /// A [`HostTransport`](crate::HostTransport) makes a new one for each
+    /// [change](Self::change_count) that the host reports.
+    ///
+    /// A snapshot that left out something that waited has none: one cut by
+    /// [`until`](Self::until), and one from [`with_playback`](Self::with_playback) or
+    /// [`with_loop`](Self::with_loop). Nor have the songs that a machine keeps apart from its
+    /// snapshot: the transport of a [`CommandStep`](crate::CommandStep), and the one that
+    /// [`Machine::transport_at`](crate::Machine::transport_at) returns for a frame before the last
+    /// change.
+    ///
+    /// `==` does not compare revisions.
+    ///
+    /// # Examples
+    ///
+    /// A play that waits keeps the number when its frame comes, and a cut before it has none:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// machine.command(Command::Play { at: At::Frame(Frame::new(600)) }, Frame::ZERO)?;
+    /// let queued = machine.transport().revision();
+    /// assert_eq!(machine.transport().until(Frame::new(512)).revision(), None);
+    ///
+    /// machine.advance(Frame::new(600));
+    /// assert_eq!(machine.transport().revision(), queued);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use]
+    pub fn revision(&self) -> Option<Revision> {
+        self.revision.0
+    }
+
+    /// Gives this snapshot and every one queued in it the same revision.
+    pub(crate) fn set_revision(&mut self, revision: Option<Revision>) {
+        self.revision = UncomparedRevision(revision);
+        if let Some(change) = &mut self.next {
+            Arc::make_mut(change).transport.set_revision(revision);
+        }
+    }
+
+    /// Numbers a snapshot with nothing queued by its changes, as a host's is.
+    pub(crate) fn take_revision_from_change_count(&mut self) {
+        self.revision = UncomparedRevision(Revision::from_change_count(self.changes));
+    }
+
+    fn count_queued_changes(&self) -> usize {
+        self.next_change()
+            .map_or(0, |(_, next)| 1 + next.count_queued_changes())
+    }
+
     /// Creates a transport stopped on beat 0, with no loop.
     ///
     /// `rate` is the sample rate, in frames per second. `max_block` is the most frames your program
@@ -467,6 +610,7 @@ impl Transport {
             changes: 0,
             last_change: None,
             next: None,
+            revision: UncomparedRevision(Revision::from_change_count(0)),
         }
     }
 
@@ -475,6 +619,9 @@ impl Transport {
     /// Queued changes are dropped, and no jump is counted. A playing state starts its
     /// [`roll_frame`](Self::roll_frame) at its `since`. A [`Machine`](crate::Machine) is the usual
     /// way to change a transport; this sets one up directly.
+    ///
+    /// What you get is a transport you built, apart from the one you built it from. Its
+    /// [revision](Self::revision) is that one's, or `None` if a queued change was dropped.
     ///
     /// # Errors
     ///
@@ -506,7 +653,9 @@ impl Transport {
         if !beat.get().is_finite() {
             return Err(NotFinite(beat));
         }
-        self.next = None;
+        if self.next.take().is_some() {
+            self.set_revision(None);
+        }
         self.playback = playback;
         self.rolled_at = match playback {
             Playback::Stopped { .. } => None,
@@ -518,6 +667,9 @@ impl Transport {
     /// Returns this transport with the loop `region`, or with none.
     ///
     /// Queued changes are dropped.
+    ///
+    /// What you get is a transport you built, apart from the one you built it from. Its
+    /// [revision](Self::revision) is that one's, or `None` if a queued change was dropped.
     ///
     /// # Errors
     ///
@@ -544,7 +696,9 @@ impl Transport {
         if let Some(region) = region {
             self.check_loop(&self.tempo, region)?;
         }
-        self.next = None;
+        if self.next.take().is_some() {
+            self.set_revision(None);
+        }
         self.loop_region = region;
         Ok(self)
     }
@@ -821,6 +975,9 @@ impl Transport {
     ///
     /// It allocates if a change stays queued, so call it from an ordinary thread.
     ///
+    /// If it leaves out something that waited, the cut snapshot has no
+    /// [revision](Self::revision).
+    ///
     /// # Examples
     ///
     /// Readers that render the blocks after frame 512 on the cut snapshot hear no play on
@@ -859,6 +1016,10 @@ impl Transport {
                     transport: change.transport.until(frame),
                 })
             });
+        // A cut snapshot is not the whole song, so it has no revision.
+        if cut.count_queued_changes() < self.count_queued_changes() {
+            cut.set_revision(None);
+        }
         cut
     }
 
@@ -1517,6 +1678,7 @@ impl Transport {
         self.rolled_at = known(Counts::ROLLED, counts.rolled_at);
         self.last_change = known(Counts::CHANGED, counts.last_change_at)
             .map(|frame| (frame, counts.changes_before_last));
+        self.take_revision_from_change_count();
     }
 
     pub(crate) fn stopped_beat(&self) -> Beat {
