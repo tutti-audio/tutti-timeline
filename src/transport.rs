@@ -436,15 +436,15 @@ const FREE: Anchor = Anchor {
 /// Keep it with something you work out from a [`Transport`], such as which part of a file to read.
 /// While the number is the same, the song is the same, and what you worked out still holds.
 ///
-/// Compare the numbers of one [`Machine`](crate::Machine), or of one
-/// [`HostTransport`](crate::HostTransport) and those restored from it. A clone of a machine or a
-/// host counts as another one: after the two go different ways, they can give one number to two
-/// songs.
+/// Two transports have the same number only if they are of the same [`Machine`](crate::Machine) or
+/// the same [`HostTransport`](crate::HostTransport), or come from the same transport you built, and
+/// no change of the song lies between them. So numbers of different machines can be compared:
+/// they are never equal by chance. A clone of a machine or a host, and a host that
+/// [restored](crate::HostTransport::restore) another's snapshot, has the other's number until
+/// either song changes, and each then makes its own.
 ///
-/// Every transport you build has a number of its own: with [`Transport::new`], and with
-/// [`with_playback`](Transport::with_playback) or [`with_loop`](Transport::with_loop) where they
-/// change something. No machine or host gives that number, and no other build in the same program
-/// (where a `usize` has 32 bits, until 2^32 builds).
+/// The numbers are drawn from one count for the whole program. It is a `usize`, so where that has
+/// 32 bits a number comes round after 2^32 others have been drawn.
 ///
 /// # Examples
 ///
@@ -469,19 +469,17 @@ const FREE: Anchor = Anchor {
 pub struct Revision(NonZeroU64);
 
 impl Revision {
-    /// Returns the revision of a transport with `changes` changes before it.
-    fn from_change_count(changes: u64) -> Option<Self> {
-        NonZeroU64::new(changes.saturating_add(1)).map(Self)
-    }
+    /// The number of the song in a zeroed [`HostSnapshot`](crate::HostSnapshot), which no call
+    /// of [`draw`](Self::draw) returns.
+    const OF_ZEROS: Self = Self(NonZeroU64::MIN);
 
-    /// Returns a number for a transport that was built, which no other call returns. Its top bit
-    /// is set, which no count of changes comes to.
-    fn for_built_transport() -> Option<Self> {
+    /// Returns a number that no other call returns. Its top bit is set, so it is never 0.
+    fn draw() -> Option<Self> {
         // `AtomicUsize`, as not every target has 64 bits: with 32, the numbers come round after
-        // 2^32 builds.
-        static BUILDS: AtomicUsize = AtomicUsize::new(0);
-        let build = BUILDS.fetch_add(1, Ordering::Relaxed) as u64;
-        NonZeroU64::new(1 << 63 | build).map(Self)
+        // 2^32 calls.
+        static DRAWN: AtomicUsize = AtomicUsize::new(0);
+        let drawn = DRAWN.fetch_add(1, Ordering::Relaxed) as u64;
+        NonZeroU64::new(1 << 63 | drawn).map(Self)
     }
 
     /// Returns the number, to keep where only an integer fits, such as an atomic.
@@ -505,10 +503,6 @@ impl Revision {
     pub const fn get(self) -> u64 {
         self.0.get()
     }
-
-    pub(crate) fn next(self) -> Self {
-        Self(self.0.saturating_add(1))
-    }
 }
 
 /// The revision of a snapshot, which is no part of the song: two snapshots that differ only in it
@@ -525,8 +519,7 @@ impl PartialEq for UncomparedRevision {
 impl Transport {
     /// Returns which edit of the song this snapshot has, or `None` if it is not the whole song.
     ///
-    /// Two snapshots with one number are the same song at different times, if they are of one
-    /// machine or one host, or were built: see [`Revision`].
+    /// Two snapshots with one number are the same song at different times: see [`Revision`].
     ///
     /// A [`Machine`](crate::Machine) makes a new number when a command, a cancellation or a
     /// postponement changes what its snapshot plays. A queued command that comes due makes none,
@@ -577,7 +570,7 @@ impl Transport {
     fn finish_build(&mut self, is_changed: bool) {
         let is_queue_dropped = self.next.take().is_some();
         if is_changed || is_queue_dropped || self.revision.0.is_none() {
-            self.revision = UncomparedRevision(Revision::for_built_transport());
+            self.take_new_revision();
         }
     }
 
@@ -589,9 +582,9 @@ impl Transport {
         }
     }
 
-    /// Numbers a snapshot with nothing queued by its changes, as a host's is.
-    pub(crate) fn take_revision_from_change_count(&mut self) {
-        self.revision = UncomparedRevision(Revision::from_change_count(self.changes));
+    /// Numbers a snapshot with nothing queued as a song of its own.
+    pub(crate) fn take_new_revision(&mut self) {
+        self.revision = UncomparedRevision(Revision::draw());
     }
 
     fn count_queued_changes(&self) -> usize {
@@ -638,7 +631,7 @@ impl Transport {
             changes: 0,
             last_change: None,
             next: None,
-            revision: UncomparedRevision(Revision::for_built_transport()),
+            revision: UncomparedRevision(Revision::draw()),
         }
     }
 
@@ -1693,8 +1686,9 @@ impl Transport {
         }
     }
 
-    /// Puts `playback` in force with the counts of the transport `counts` are of.
-    pub(crate) fn restore(&mut self, playback: Playback, counts: Counts) {
+    /// Puts `playback` in force with the counts of the transport `counts` are of, and with its
+    /// revision, `revision`: 0 where the counts are zeroed.
+    pub(crate) fn restore(&mut self, playback: Playback, counts: Counts, revision: u64) {
         let known = |bit: u64, frame: u64| (counts.known & bit != 0).then_some(Frame::new(frame));
         self.playback = playback;
         self.jumps = Jumps(counts.jumps);
@@ -1705,7 +1699,9 @@ impl Transport {
         self.rolled_at = known(Counts::ROLLED, counts.rolled_at);
         self.last_change = known(Counts::CHANGED, counts.last_change_at)
             .map(|frame| (frame, counts.changes_before_last));
-        self.take_revision_from_change_count();
+        self.revision = UncomparedRevision(Some(
+            NonZeroU64::new(revision).map_or(Revision::OF_ZEROS, Revision),
+        ));
     }
 
     pub(crate) fn stopped_beat(&self) -> Beat {

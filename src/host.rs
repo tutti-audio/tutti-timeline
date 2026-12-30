@@ -146,9 +146,7 @@ impl HostTransport {
     #[must_use]
     pub fn new(rate: SampleRate, max_block: Samples) -> Self {
         let tempo = TempoMap::constant(const { Bpm::new(120.0).unwrap() });
-        let mut transport = Transport::new(tempo, roomy_meter(), rate, max_block);
-        // As all of a host's numbers, so that a host and those restored from it agree.
-        transport.take_revision_from_change_count();
+        let transport = Transport::new(tempo, roomy_meter(), rate, max_block);
         Self {
             transport,
             updated_at: Frame::ZERO,
@@ -175,7 +173,7 @@ impl HostTransport {
         let meter = self.set_meter(host.signature, bar_start);
         if moved || meter {
             self.transport.count_change(frame);
-            self.transport.take_revision_from_change_count();
+            self.transport.take_new_revision();
         }
         self.updated_at = frame;
         moved || meter
@@ -339,6 +337,10 @@ impl HostTransport {
             loop_start: region.map_or(0.0, |region| region.start().get()),
             loop_end: region.map_or(0.0, |region| region.end().get()),
             counts: self.transport.counts(),
+            revision: self
+                .transport
+                .revision()
+                .map_or(0, |revision| revision.get()),
             updated_at: self.updated_at.get(),
             ahead: self.ahead.get(),
         }
@@ -395,7 +397,8 @@ impl HostTransport {
         } else {
             Playback::Stopped { beat }
         };
-        self.transport.restore(playback, snapshot.counts);
+        self.transport
+            .restore(playback, snapshot.counts, snapshot.revision);
         self.updated_at = Frame::new(snapshot.updated_at);
         self.ahead = BeatDuration::new(snapshot.ahead);
     }
@@ -429,6 +432,7 @@ pub struct HostSnapshot {
     loop_start: f64,
     loop_end: f64,
     counts: Counts,
+    revision: u64,
     updated_at: u64,
     ahead: f64,
 }
