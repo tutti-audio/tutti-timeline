@@ -514,7 +514,7 @@ impl PartialEq for UncomparedRevision {
 }
 
 impl Transport {
-    /// Returns which edit of the song this snapshot has, or `None` if it is not the whole song.
+    /// Returns which edit of the song this snapshot has, or `None` if it has no number.
     ///
     /// Two snapshots with one number are the same song at different times: see [`Revision`].
     ///
@@ -527,12 +527,12 @@ impl Transport {
     /// A transport that you build with [`new`](Self::new), or change with a builder, has a number of
     /// its own.
     ///
-    /// Some snapshots have none. One cut by [`until`](Self::until) that left out something that
-    /// waited is the first. The other two are songs that a machine keeps apart from its snapshot:
-    /// the transport of a [`CommandStep`](crate::CommandStep), and the one that
+    /// Some snapshots have none: one cut by [`until`](Self::until) that left out something that
+    /// waited; the songs that a machine keeps apart from its snapshot, which are the transport of a
+    /// [`CommandStep`](crate::CommandStep) and the one that
     /// [`Machine::transport_at`](crate::Machine::transport_at) returns for a frame before the last
-    /// change. The last is that of a host that [restored](crate::HostTransport::restore) a zeroed
-    /// snapshot, of which nothing is known.
+    /// change; and that of a host that [restored](crate::HostTransport::restore) a zeroed snapshot,
+    /// until it is [updated](crate::HostTransport::update) or restores a written one.
     ///
     /// `==` does not compare revisions.
     ///

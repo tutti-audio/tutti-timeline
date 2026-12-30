@@ -420,7 +420,7 @@ impl Clone for HostTransport {
 ///
 /// It goes through anything that carries [`Pod`] (plain old data) values, such as a sequence
 /// lock: from the thread that [updates](HostTransport::update) a transport to one of the same
-/// program that [restores](HostTransport::restore) it. Only the same revision of this crate can
+/// program that [restores](HostTransport::restore) it. Only the same version of this crate can
 /// read it, so do not save it to a file. Do not pass it to another process either: it carries the
 /// song's [`Revision`](crate::Revision), which only the program that made it keeps apart from
 /// others.
