@@ -204,7 +204,8 @@ pub use machine::{Cancelled, CommandStep, Machine, Queued, WaitingCommand};
 pub use runs::{Run, RunCursor, Runs};
 pub use time_map::{SecondsPerBeat, SecondsPerSecond, Segment, TimeAxis, TimeMap, TimeMapError};
 pub use transport::{
-    GridPosition, Jumped, Jumps, LocateId, NotFinite, PlayState, Playback, Position, Transport,
+    GridPosition, Jumped, Jumps, LocateId, NotFinite, PlayState, Playback, Position, Revision,
+    Transport,
 };
 
 #[cfg(doctest)]

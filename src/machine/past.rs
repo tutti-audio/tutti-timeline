@@ -82,6 +82,11 @@ impl Past {
         self.forget_old(open, last_call);
     }
 
+    /// The steps kept, oldest first.
+    pub(super) fn steps(&self) -> impl DoubleEndedIterator<Item = &Step> {
+        self.steps.iter()
+    }
+
     pub(super) fn step(&self, command: crate::command::CommandId) -> Option<&Step> {
         self.steps.iter().rev().find(|step| step.command == command)
     }

@@ -44,11 +44,16 @@ pub struct Cancelled<'a> {
     pub transport: Option<&'a Transport>,
 }
 
-/// What a command did or will do, from [`Machine::command_step`].
+/// What a command did or will do, from [`Machine::command_step`] or [`Machine::steps`].
 ///
-/// See [`Machine::command_step`] for an example.
+/// See [`Machine::steps`] for an example.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct CommandStep<'a> {
+    /// The number [`Machine::command`] gave the command.
+    pub id: CommandId,
+    /// The command.
+    pub command: &'a Command,
     /// The frame it took or takes effect on. For a command that a stop cancels, the frame of the
     /// stop.
     pub frame: Frame,
@@ -56,6 +61,18 @@ pub struct CommandStep<'a> {
     pub result: CommandResult,
     /// The transport after it, with nothing queued.
     pub transport: &'a Transport,
+}
+
+impl Step {
+    fn as_command_step(&self) -> CommandStep<'_> {
+        CommandStep {
+            id: self.command,
+            command: &self.queued_command,
+            frame: self.frame,
+            result: self.result,
+            transport: &self.song.transport,
+        }
+    }
 }
 
 /// Why a command is not accepted, whatever room the queue has.
@@ -250,11 +267,16 @@ impl Machine {
             Playback::Stopped { beat } => (Frame::ZERO, beat),
             Playback::Playing { since, from, .. } => (since, from),
         };
-        // A new machine has nothing queued.
+        // A new machine has nothing queued, so what it starts from is a whole song, also if the
+        // snapshot given was cut and had no revision.
         transport.set_next(None);
+        transport.take_revision_from_change_count();
         let moves = Moves::new(transport.locate_id());
+        // Only the machine's snapshot has a revision, not the songs it keeps.
+        let mut song = transport.clone();
+        song.set_revision(None);
         let now = Arc::new(Song {
-            transport: transport.clone(),
+            transport: song,
             play_start,
         });
         Self {
@@ -480,11 +502,52 @@ impl Machine {
         } else {
             self.past.step(id)
         };
-        step.map(|step| CommandStep {
-            frame: step.frame,
-            result: step.result,
-            transport: &step.song.transport,
-        })
+        step.map(Step::as_command_step)
+    }
+
+    /// Returns every command that has a frame and that the machine knows of, in the order of their
+    /// frames.
+    ///
+    /// Use it to ask about commands without having kept their numbers, such as the newest stop.
+    /// For one command whose number you have, use [`command_step`](Self::command_step).
+    ///
+    /// First come the commands that are over, for as long as they are
+    /// [kept](Self::set_history_length), and those the last [`advance`](Self::advance) ended.
+    /// Then come those that wait, with what happens to them if nothing else is given, taken back
+    /// or postponed. A cancelled command is among them. One that was taken back is not, nor one
+    /// that waits without a frame, such as a command for a beat while the song is stopped.
+    ///
+    /// It does not allocate.
+    ///
+    /// # Examples
+    ///
+    /// Find the newest stop, from the end:
+    ///
+    /// ```
+    /// use tutti_timeline::{At, Command, Machine, StopMode, Transport};
+    /// use tutti_units::Frame;
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate, Samples};
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let transport = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, Samples::new(512));
+    ///
+    /// let mut machine = Machine::new(transport);
+    /// machine.command(Command::Play { at: At::NextBlock }, Frame::ZERO)?;
+    /// let stop = Command::Stop { at: At::Frame(Frame::new(500)), mode: StopMode::Pause };
+    /// let stop = machine.command(stop, Frame::ZERO)?.id;
+    ///
+    /// let newest = machine
+    ///     .steps()
+    ///     .rfind(|step| matches!(step.command, Command::Stop { .. }))
+    ///     .expect("a stop waits");
+    /// assert_eq!((newest.id, newest.frame), (stop, Frame::new(500)));
+    /// assert_eq!(machine.steps().count(), 2);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    pub fn steps(&self) -> impl DoubleEndedIterator<Item = CommandStep<'_>> {
+        let steps = self.past.steps().chain(self.steps.iter());
+        steps.map(Step::as_command_step)
     }
 
     /// Returns the frame that a command given now with `from` gets at the earliest.
@@ -988,10 +1051,10 @@ impl Machine {
         self.waiting
             .try_push(Waiting {
                 id,
-                command,
+                command: Arc::new(command),
                 earliest: from,
             })
-            .map_err(|full| CommandError::Full(full.element().command))?;
+            .map_err(|full| CommandError::Full(Arc::unwrap_or_clone(full.element().command)))?;
         self.next_id = id.next();
         self.floor = from;
         if is_tempo {
@@ -1091,8 +1154,10 @@ impl Machine {
         self.open = self.open.max(now);
         self.past.forget_old(self.open, self.finished.len());
         self.moves.keep(&self.waiting);
-        // What is left of the plan is what was after what has been moved.
-        let transport = snapshot(&self.now, &self.steps);
+        // What is left of the plan is what was after what has been moved. A command that comes due
+        // is no edit, so the revision stays.
+        let mut transport = snapshot(&self.now, &self.steps);
+        transport.set_revision(self.transport.revision());
         let changed = transport != self.transport;
         self.transport = transport;
         changed.then_some(&self.transport)
@@ -1291,8 +1356,15 @@ impl Machine {
     fn replan(&mut self) -> bool {
         self.moves.keep(&self.waiting);
         self.steps = plan(&self.now, self.stepped, &self.waiting, &mut self.moves);
-        let transport = snapshot(&self.now, &self.steps);
+        let mut transport = snapshot(&self.now, &self.steps);
+        // `==` does not compare revisions: a new one only where the song is another.
         let changed = transport != self.transport;
+        let revision = self.transport.revision();
+        transport.set_revision(revision.map(
+            |revision| {
+                if changed { revision.next() } else { revision }
+            },
+        ));
         self.transport = transport;
         changed
     }
@@ -1311,7 +1383,7 @@ impl Machine {
             if chosen.contains(&waiting.id) {
                 commands.push(WaitingCommand {
                     id: waiting.id,
-                    command: waiting.command,
+                    command: Arc::unwrap_or_clone(waiting.command),
                 });
             } else {
                 self.waiting.push(waiting);
@@ -1336,7 +1408,7 @@ impl Machine {
         let mut waiting: Vec<Waiting> = self.waiting.to_vec();
         waiting.push(Waiting {
             id: self.next_id,
-            command: command.clone(),
+            command: Arc::new(command.clone()),
             earliest: from,
         });
         plan(&self.now, self.stepped, &waiting, &mut self.moves.clone())
@@ -1364,7 +1436,7 @@ impl Machine {
     /// Whether every loop and tempo map that could be in force together with `command`'s would
     /// leave the loop long enough.
     fn check_loops(&self, command: &Command) -> Result<(), LoopTooShort> {
-        let queued = self.waiting.iter().map(|w| &w.command);
+        let queued = self.waiting.iter().map(|w| &*w.command);
         match command {
             Command::Loop {
                 region: Some(region),
