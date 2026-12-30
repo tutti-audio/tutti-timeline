@@ -118,23 +118,61 @@ fn a_cut_that_leaves_something_out_has_no_number() {
 }
 
 #[test]
-fn a_transport_built_from_one_with_a_queued_change_has_no_number() {
-    let mut machine = machine();
+fn every_transport_built_has_a_number_of_its_own() {
+    let built = || stopped(tempo(120.0));
+    let playing = |from| Playback::Playing {
+        since: Frame::ZERO,
+        from: beat(from),
+    };
+    let one = built();
+    let variants = [
+        one.clone(),
+        built(),
+        one.clone().with_playback(playing(0.0)).unwrap(),
+        one.clone().with_playback(playing(4.0)).unwrap(),
+        one.clone().with_loop(Some(region(0.0, 4.0))).unwrap(),
+    ];
+    let numbers: HashSet<_> = variants.iter().map(|built| built.revision()).collect();
+    assert_eq!(numbers.len(), variants.len(), "{numbers:?}");
+    assert!(!numbers.contains(&None));
+    // Nor is one of them the number that a new machine or a new host starts with.
+    let host = HostTransport::new(RATE, BLOCK);
+    assert!(!numbers.contains(&host.transport().revision()));
+    assert!(!numbers.contains(&machine().transport().revision()));
+}
+
+#[test]
+fn a_builder_that_changes_nothing_keeps_the_number() {
     let playing = Playback::Playing {
         since: Frame::ZERO,
         from: beat(0.0),
     };
-    let still = machine.transport().clone().with_playback(playing).unwrap();
+    let looped = Some(region(0.0, 4.0));
+    let one = stopped(tempo(120.0))
+        .with_playback(playing)
+        .unwrap()
+        .with_loop(looped)
+        .unwrap();
+    let again = one.clone().with_playback(playing).unwrap();
+    assert_eq!(again.revision(), one.revision());
+    let again = again.with_loop(looped).unwrap();
+    assert_eq!(again.revision(), one.revision());
+
+    let machine = machine();
+    let still = machine.transport().clone().with_loop(None).unwrap();
     assert_eq!(still.revision(), machine.transport().revision());
+}
+
+#[test]
+fn a_builder_that_drops_a_queued_change_makes_a_new_number() {
+    let mut machine = machine();
     machine
         .command(play(At::Frame(frame(100))), frame(0))
         .unwrap();
     let queued = machine.transport().clone();
-    assert_eq!(
-        queued.clone().with_playback(playing).unwrap().revision(),
-        None
-    );
-    assert_eq!(queued.with_loop(None).unwrap().revision(), None);
+    let built = queued.clone().with_loop(None).unwrap();
+    assert!(built.revision().is_some());
+    assert_ne!(built.revision(), queued.revision());
 }
 
 #[test]

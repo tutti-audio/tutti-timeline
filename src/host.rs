@@ -146,7 +146,9 @@ impl HostTransport {
     #[must_use]
     pub fn new(rate: SampleRate, max_block: Samples) -> Self {
         let tempo = TempoMap::constant(const { Bpm::new(120.0).unwrap() });
-        let transport = Transport::new(tempo, roomy_meter(), rate, max_block);
+        let mut transport = Transport::new(tempo, roomy_meter(), rate, max_block);
+        // As all of a host's numbers, so that a host and those restored from it agree.
+        transport.take_revision_from_change_count();
         Self {
             transport,
             updated_at: Frame::ZERO,

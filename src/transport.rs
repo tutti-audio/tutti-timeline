@@ -4,6 +4,7 @@ use crate::loop_region::{LoopRegion, LoopTooShort};
 use alloc::sync::Arc;
 use core::num::NonZeroU64;
 use core::ops::Range;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use tutti_music::{BarPosition, MeterMap};
 use tutti_tempo::{FRAME_TOLERANCE, TempoMap, TempoView, first_frame_at_or_after};
 use tutti_units::{Beat, BeatDuration, Bpm, Frame, FramesPerBeat, SampleRate, Samples, Seconds};
@@ -435,12 +436,14 @@ const FREE: Anchor = Anchor {
 /// Keep it with something you work out from a [`Transport`], such as which part of a file to read.
 /// While the number is the same, the song is the same, and what you worked out still holds.
 ///
-/// Compare numbers only between the snapshots of one source: one [`Machine`](crate::Machine), one
-/// [`HostTransport`](crate::HostTransport) and those restored from it, or one transport you built.
+/// Compare the numbers of one [`Machine`](crate::Machine), or of one
+/// [`HostTransport`](crate::HostTransport) and those restored from it. A clone of a machine or a
+/// host counts as another one: after the two go different ways, they can give one number to two
+/// songs.
 ///
-/// Two sources can give one number to two songs. Each transport you build, with [`Transport::new`],
-/// [`with_playback`](Transport::with_playback) or [`with_loop`](Transport::with_loop), is a source
-/// of its own. If you keep a number, take your snapshots from one source.
+/// Every transport you build has a number of its own, which no machine, host or other build has:
+/// with [`Transport::new`], and with [`with_playback`](Transport::with_playback) or
+/// [`with_loop`](Transport::with_loop) where they change something.
 ///
 /// # Examples
 ///
@@ -468,6 +471,16 @@ impl Revision {
     /// Returns the revision of a transport with `changes` changes before it.
     fn from_change_count(changes: u64) -> Option<Self> {
         NonZeroU64::new(changes.saturating_add(1)).map(Self)
+    }
+
+    /// Returns a number for a transport that was built, which no other call returns. Its top bit
+    /// is set, which no count of changes comes to.
+    fn for_built_transport() -> Option<Self> {
+        // `AtomicUsize`, as not every target has 64 bits: with 32, the numbers come round after
+        // 2^32 builds.
+        static BUILDS: AtomicUsize = AtomicUsize::new(0);
+        let build = BUILDS.fetch_add(1, Ordering::Relaxed) as u64;
+        NonZeroU64::new(1 << 63 | build).map(Self)
     }
 
     /// Returns the number, to keep where only an integer fits, such as an atomic.
@@ -511,18 +524,20 @@ impl PartialEq for UncomparedRevision {
 impl Transport {
     /// Returns which edit of the song this snapshot has, or `None` if it is not the whole song.
     ///
-    /// Two snapshots with one number, from one source, are the same song at different times. A
-    /// [`Machine`](crate::Machine) makes a new number when a command, a cancellation or a
+    /// Two snapshots with one number are the same song at different times, if they are of one
+    /// machine or one host, or were built: see [`Revision`].
+    ///
+    /// A [`Machine`](crate::Machine) makes a new number when a command, a cancellation or a
     /// postponement changes what its snapshot plays. A queued command that comes due makes none,
     /// and the snapshots queued in this one, which [`at`](Self::at) returns, have the same number.
-    ///
     /// A [`HostTransport`](crate::HostTransport) makes a new one for each
     /// [change](Self::change_count) that the host reports.
     ///
-    /// A snapshot that left out something that waited has none: one cut by
-    /// [`until`](Self::until), and one from [`with_playback`](Self::with_playback) or
-    /// [`with_loop`](Self::with_loop). Nor have the songs that a machine keeps apart from its
-    /// snapshot: the transport of a [`CommandStep`](crate::CommandStep), and the one that
+    /// A transport that you build has a number of its own.
+    ///
+    /// Three snapshots have none. One cut by [`until`](Self::until) that left out something that
+    /// waited is the first. The other two are songs that a machine keeps apart from its snapshot:
+    /// the transport of a [`CommandStep`](crate::CommandStep), and the one that
     /// [`Machine::transport_at`](crate::Machine::transport_at) returns for a frame before the last
     /// change.
     ///
@@ -555,6 +570,15 @@ impl Transport {
         self.revision.0
     }
 
+    /// Drops the queued changes of a transport that a builder method returns, and numbers it
+    /// anew if that or the method changed the song.
+    fn finish_build(&mut self, is_changed: bool) {
+        let is_queue_dropped = self.next.take().is_some();
+        if is_changed || is_queue_dropped || self.revision.0.is_none() {
+            self.revision = UncomparedRevision(Revision::for_built_transport());
+        }
+    }
+
     /// Gives this snapshot and every one queued in it the same revision.
     pub(crate) fn set_revision(&mut self, revision: Option<Revision>) {
         self.revision = UncomparedRevision(revision);
@@ -574,6 +598,8 @@ impl Transport {
     }
 
     /// Creates a transport stopped on beat 0, with no loop.
+    ///
+    /// It has a [revision](Self::revision) of its own, which no other transport you build has.
     ///
     /// `rate` is the sample rate, in frames per second. `max_block` is the most frames your program
     /// renders at once, which is also the shortest a loop may be.
@@ -610,7 +636,7 @@ impl Transport {
             changes: 0,
             last_change: None,
             next: None,
-            revision: UncomparedRevision(Revision::from_change_count(0)),
+            revision: UncomparedRevision(Revision::for_built_transport()),
         }
     }
 
@@ -620,8 +646,8 @@ impl Transport {
     /// [`roll_frame`](Self::roll_frame) at its `since`. A [`Machine`](crate::Machine) is the usual
     /// way to change a transport; this sets one up directly.
     ///
-    /// What you get is a transport you built, apart from the one you built it from. Its
-    /// [revision](Self::revision) is that one's, or `None` if a queued change was dropped.
+    /// If this changes something, what you get has a [revision](Self::revision) of its own. If it
+    /// changes nothing, it keeps the number.
     ///
     /// # Errors
     ///
@@ -653,14 +679,14 @@ impl Transport {
         if !beat.get().is_finite() {
             return Err(NotFinite(beat));
         }
-        if self.next.take().is_some() {
-            self.set_revision(None);
-        }
-        self.playback = playback;
-        self.rolled_at = match playback {
+        let rolled_at = match playback {
             Playback::Stopped { .. } => None,
             Playback::Playing { since, .. } => Some(since),
         };
+        let is_changed = self.playback != playback || self.rolled_at != rolled_at;
+        self.playback = playback;
+        self.rolled_at = rolled_at;
+        self.finish_build(is_changed);
         Ok(self)
     }
 
@@ -668,8 +694,8 @@ impl Transport {
     ///
     /// Queued changes are dropped.
     ///
-    /// What you get is a transport you built, apart from the one you built it from. Its
-    /// [revision](Self::revision) is that one's, or `None` if a queued change was dropped.
+    /// If this changes something, what you get has a [revision](Self::revision) of its own. If it
+    /// changes nothing, it keeps the number.
     ///
     /// # Errors
     ///
@@ -696,10 +722,9 @@ impl Transport {
         if let Some(region) = region {
             self.check_loop(&self.tempo, region)?;
         }
-        if self.next.take().is_some() {
-            self.set_revision(None);
-        }
+        let is_changed = self.loop_region != region;
         self.loop_region = region;
+        self.finish_build(is_changed);
         Ok(self)
     }
 
