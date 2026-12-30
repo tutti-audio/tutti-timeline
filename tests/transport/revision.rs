@@ -1,6 +1,7 @@
 //! `Transport::revision`: one number for one edit of the song.
 
 use crate::common::*;
+use bytemuck::Zeroable;
 use std::collections::HashSet;
 use tutti_timeline::{
     At, Command, HostPosition, HostTransport, Machine, Playback, Revision, StopMode, Transport,
@@ -226,10 +227,9 @@ fn a_host_and_its_readers_number_the_same_songs_alike() {
     };
     let number = |host: &HostTransport| host.transport().revision().expect("a whole song");
     let fresh = number(&host);
-    // A host's first number is from its changes too, not one of a transport that was built.
     reader.restore(&host.snapshot());
     assert_eq!(number(&reader), fresh);
-    assert_eq!(number(&new()), fresh);
+    assert_ne!(number(&new()), fresh, "another host is another song");
 
     assert!(host.update(frame(0), position(true, 96.0)));
     let rolling = number(&host);
@@ -251,4 +251,42 @@ fn a_host_and_its_readers_number_the_same_songs_alike() {
     at += BLOCK.get() as u64;
     assert!(host.update(frame(at), position(true, 130.0)));
     assert_ne!(number(&host), rolling);
+}
+
+#[test]
+fn two_machines_never_give_one_number_to_two_songs() {
+    let built = stopped(tempo(120.0));
+    let (mut one, mut other) = (Machine::new(built.clone()), Machine::new(built));
+    assert_ne!(revision(&one), revision(&other));
+    for edit in 1..8 {
+        one.command(seek(f64::from(edit), At::NextBlock), frame(0))
+            .unwrap();
+        other
+            .command(seek(f64::from(edit) + 0.5, At::NextBlock), frame(0))
+            .unwrap();
+        assert_ne!(revision(&one), revision(&other), "after {edit} changes");
+    }
+}
+
+#[test]
+fn a_clone_of_a_machine_keeps_the_number_until_either_changes() {
+    let mut one = machine();
+    let mut other = one.clone();
+    assert_eq!(revision(&one), revision(&other));
+    one.command(seek(1.0, At::NextBlock), frame(0)).unwrap();
+    other.command(seek(2.0, At::NextBlock), frame(0)).unwrap();
+    assert_ne!(revision(&one), revision(&other));
+}
+
+#[test]
+fn a_zeroed_snapshot_has_no_number() {
+    let mut host = HostTransport::new(RATE, BLOCK);
+    host.restore(&Zeroable::zeroed());
+    assert_eq!(host.transport().revision(), None, "nothing was published");
+    assert_eq!(host.clone().transport().revision(), None);
+    host.update(frame(0), HostPosition::default());
+    assert!(
+        host.transport().revision().is_some(),
+        "the host was heard of"
+    );
 }

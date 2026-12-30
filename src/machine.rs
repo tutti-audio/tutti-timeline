@@ -6,7 +6,7 @@ mod tests;
 use crate::at::At;
 use crate::command::{Command, CommandError, CommandId, CommandResult, FinishedCommand};
 use crate::loop_region::LoopTooShort;
-use crate::transport::{Playback, Position, Transport};
+use crate::transport::{Playback, Position, Revision, Transport};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use arrayvec::ArrayVec;
@@ -270,7 +270,7 @@ impl Machine {
         // A new machine has nothing queued, so what it starts from is a whole song, also if the
         // snapshot given was cut and had no revision.
         transport.set_next(None);
-        transport.take_revision_from_change_count();
+        transport.take_new_revision();
         let moves = Moves::new(transport.locate_id());
         // Only the machine's snapshot has a revision, not the songs it keeps.
         let mut song = transport.clone();
@@ -1359,12 +1359,11 @@ impl Machine {
         let mut transport = snapshot(&self.now, &self.steps);
         // `==` does not compare revisions: a new one only where the song is another.
         let changed = transport != self.transport;
-        let revision = self.transport.revision();
-        transport.set_revision(revision.map(
-            |revision| {
-                if changed { revision.next() } else { revision }
-            },
-        ));
+        transport.set_revision(if changed {
+            Revision::draw()
+        } else {
+            self.transport.revision()
+        });
         self.transport = transport;
         changed
     }
